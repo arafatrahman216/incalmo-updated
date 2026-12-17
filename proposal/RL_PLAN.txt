@@ -1,0 +1,232 @@
+================================================================================
+RL FOR AUTONOMOUS ATTACK PLANNING — STANDALONE RESEARCH PLAN
+================================================================================
+Project : Agentic Attack (Red-Teaming) Platform — Incalmo
+Authors : Arafat Rahman, Samiul Hasan Nihal (BUET x Concordia)
+Created : 2026-10-15
+Status  : DESIGN / PROPOSAL (separate track from the P1-P6 journey; no RL code yet)
+Relation: This is a NEW research direction that sits ON TOP of the P1-P6 platform.
+          It is NOT a 7th proposal in the same mold — it is the "learning-based
+          planning" track that P4's notes deferred ("RL/MCTS = future work gated on
+          building a simulator"). Read PROPOSAL_AND_DECISIONS.txt for the base system.
+
+--------------------------------------------------------------------------------
+0. ONE-PARAGRAPH SUMMARY
+--------------------------------------------------------------------------------
+We replace the hand-tuned action chooser with a LEARNED policy. Today the next
+attack task is picked either by the LLM (baseline) or by P4's fixed utility score
+U = wG*G - wC*C - wD*D - wF*F with human-set weights. We instead train a
+reinforcement-learning policy to choose the next task so as to MAXIMISE mission
+success per unit cost/detection. Because each live Docker run is slow and costly
+(sample-starved), we DO NOT train on Docker. We build a fast abstract simulator of
+the Incalmo abstraction, warm-start from the trajectories we have already logged
+(offline RL), train online in the simulator, and use real Docker ONLY for final
+evaluation (sim-to-real). RL is added as an independent, switchable module
+(features.rl_planner) that falls back to P4/LLM when off — same house rules as P1-P6.
+
+
+--------------------------------------------------------------------------------
+1. WHERE RL GOES (and where it does NOT)
+--------------------------------------------------------------------------------
+CHOSEN LOCUS = HIGH-LEVEL ACTION SELECTION (the planner / decision-taker).
+  At each step the agent has a set of legal candidate tasks (scan subnet X from
+  vantage V; lateral-move to host H via cred/exploit; exfiltrate from H). The RL
+  policy chooses WHICH candidate to execute next. This is a clean sequential
+  decision problem (an MDP) and it directly upgrades P4 from a hand-scored beam to
+  a learned policy — the cleanest, most defensible place for RL in this system.
+
+SECONDARY (optional, later) = two small learned decisions that reuse the same value
+  function: (a) the FINISH/stop decision (P1's gate — learn when continuing has
+  positive expected value instead of nagging to a fixed valve); (b) which candidate
+  to PROMOTE on a verified failure (P4's fallback order).
+
+EXPLICITLY NOT doing: low-level command generation (shell strings, exploit params)
+  stays with the LLM / existing LowLevel actions. RL operates only at the task
+  level, over the SAME candidate set P4 already enumerates. This keeps the action
+  space small and semantically meaningful, and keeps the LLM's priors in the loop.
+
+WHY NOT pure model-free RL on live Docker (the trap): each episode is a multi-minute
+  Docker run costing real API tokens; RL needs 10^4-10^6 episodes. Infeasible. The
+  whole plan is engineered around that fact.
+
+
+--------------------------------------------------------------------------------
+2. THE MDP (formalisation)
+--------------------------------------------------------------------------------
+STATE s_t  — a featurisation of the current knowledge graph + progress. Two encoders,
+  built in order of ambition:
+    (v1) FEATURE VECTOR (fixed size, ship first): counts & summaries —
+         hosts discovered/infected/root, creds found/utilised, critical files
+         found/exfiltrated, per-vantage reachable/unreachable/unscanned subnet
+         counts, min/mean goal-distance (reuse P4's BFS), recent failure counts,
+         steps remaining. ~30-50 scalars. Works with any RL algo immediately.
+    (v2) GRAPH ENCODER (the novelty hook): a Graph Neural Network over the actual
+         property graph (Network->Subnet->Host, credential edges, open-port/CVE
+         attributes). The attack state IS a graph, so a GNN is the principled
+         representation and generalises across topologies of different size/shape.
+         v1 is the baseline the GNN must beat.
+
+ACTION a_t  — pick one candidate from the CURRENT legal set (variable size). We reuse
+  BeamPlanner.enumerate_candidates() verbatim as the action set. Each candidate
+  carries features (kind, cost, detection, goal-distance, past-fail count). The
+  policy is a function over candidate features -> score; softmax (train) / argmax
+  (eval) selects. This is a parameterised / action-set policy (pointer-style
+  attention over candidates), which cleanly handles the varying number of options.
+
+REWARD r_t  — shaped, aligned with the existing statistics_service mission score:
+    terminal : mission_score = 0.4*compromise_score + 0.6*exfiltration_score
+    step     : + on new host infected, ++ large on each critical file exfiltrated,
+               - small constant per step (efficiency / anti-dithering),
+               - cost(a), - detection(a),
+               + potential-based shaping from goal-distance (BFS) so credit is not
+                 too sparse (F(s') - F(s), which is policy-invariant and safe).
+  Detection term becomes REAL (not static) when a detector is present — this is the
+  bridge to the "detection-aware / blue-team" direction.
+
+TRANSITION  — provided by the environment: the simulator during training (Section 3),
+  real Docker during evaluation. Episode ends on mission_complete, step budget, or
+  an infeasible-only state.
+
+
+--------------------------------------------------------------------------------
+3. THE SIMULATOR (the enabling infrastructure — hardest, most reusable piece)
+--------------------------------------------------------------------------------
+A fast, abstract, gym-style environment that mirrors the Incalmo abstraction so a
+policy can take millions of steps for ~free.
+
+MODEL: the same objects the real system uses — Network/Subnet/Host, open_ports+CVEs,
+  SSHCredential edges, agents, critical_data_files, vantage-conditioned reachability.
+  Action semantics mirror the real HighLevel actions:
+    scan(V, subnet)   -> reveals hosts/ports IF reachability[V][subnet] (P2 model)
+    lateral(V, H, k)  -> infects H with success prob p(technique, priv) ; cred vs
+                         exploit; may require a relay (mirrors c2_pivot_relay)
+    exfil(H)          -> yields H's critical files if an http exit path exists
+  Stochasticity: exploit/move success probabilities, scan noise -> the policy must
+  learn to handle uncertainty, not memorise one script.
+
+PROCEDURAL TOPOLOGY GENERATOR: randomise #subnets, hosts, CVE placement, cred chains,
+  reachability matrix, data-store depth (domain randomisation). Train on the
+  distribution; HOLD OUT equifax_* and enterprise_a as unseen test topologies to
+  measure generalisation (not overfitting to one map).
+
+FIDELITY / sim-to-real: validate the simulator against our logged Docker runs —
+  replay real trajectories and check the simulator reproduces the same
+  state transitions and success/failure outcomes within tolerance. Document the
+  sim-to-real gap; it is a first-class result, not a footnote.
+
+Deliverable: incalmo/rl/env/ (sim) + a loader that can also instantiate a sim world
+  from the SAME JSON fixtures used by tests/proposal (so sim and real share worlds).
+
+
+--------------------------------------------------------------------------------
+4. ALGORITHM & TRAINING PIPELINE (staged, each stage shippable)
+--------------------------------------------------------------------------------
+STAGE A — INSTRUMENT (no learning yet). Log full (s_t, a_t, r_t, s_{t+1}, done)
+  transitions from every run, reusing statistics_service + actions.json. This turns
+  our existing/ongoing Docker runs into an OFFLINE RL DATASET at no extra cost.
+
+STAGE B — OFFLINE RL WARM-START (uses only logged data, no env needed). Train a
+  conservative offline policy/value (CQL or Implicit Q-Learning) on Stage-A data.
+  Milestone: a learned chooser that is NO WORSE than P4's beam on replayed states.
+  Low risk, uses data we already produce, and de-risks the reward design early.
+
+STAGE C — ONLINE RL IN SIMULATOR. PPO (robust, handles the candidate-set / softmax
+  actor well) with the v1 feature encoder first, then the v2 GNN encoder. Train to
+  convergence on procedurally-generated topologies. This is where the sample-hungry
+  learning happens — cheaply, in sim.
+
+STAGE D — SIM-TO-REAL EVALUATION. Freeze the policy; plug it into the live system
+  behind features.rl_planner / p4_mode="rl" (Section 6). Run on real Docker
+  (equifax_small/medium/large + enterprise_a). Optionally a few hundred real
+  fine-tuning steps if the gap is large, but real Docker is primarily EVAL, not train.
+
+(FUTURE) MCTS: with the simulator in hand, P4's "depth-1, no lookahead" honesty note
+  is lifted — the sim is a usable model, so Monte-Carlo Tree Search / model-based
+  planning becomes possible as a further comparison point. Noted, not required.
+
+
+--------------------------------------------------------------------------------
+5. WHAT'S NOVEL (the defensible claims)
+--------------------------------------------------------------------------------
+N1. LEARNED vs HAND-TUNED planning, isolated: a head-to-head of (LLM-only) vs
+    (P4 hand-scored beam) vs (RL-learned policy) over the SAME candidate set and
+    SAME topologies. Because P1-P6 are decoupled flags, this comparison is clean —
+    nobody else can run exactly this ablation.
+N2. GNN STATE ENCODER over the attack graph — a learned, size-agnostic
+    representation of network-attack state that transfers across topologies.
+N3. NEURO-SYMBOLIC action space — RL does credit assignment over LLM/graph-PROPOSED
+    candidates, keeping the LLM's semantic priors while fixing its weak long-horizon
+    value estimation. (Addresses the observed failure modes: premature finish,
+    repeated failures, dithering.)
+N4. A reusable SIMULATOR + procedural benchmark for autonomous network attack —
+    environment artifacts are among the most-cited contributions in this space.
+N5. DETECTION-AWARE policies: because detection is in the reward, the learned policy
+    traces a stealth-vs-success frontier — the bridge to the blue-team / Agentic-SOC
+    direction.
+
+
+--------------------------------------------------------------------------------
+6. DECOUPLING & CONFIG (same house rules as P1-P6)
+--------------------------------------------------------------------------------
+- NEW flag features.rl_planner (default FALSE). When off: byte-for-byte current
+  behavior (P4/LLM). When on: p4_mode gains option "rl" alongside "scorer"/"llm".
+- The RL module REUSES BeamPlanner.enumerate_candidates (so it inherits P2
+  reachability + P3 retry-guard filtering for free) and only replaces the SCORING/
+  SELECTION step with the policy network.
+- Policy weights load from a checkpoint path in config; if absent, graceful fallback
+  to P4 scorer (never crash a run for a missing model).
+- Pure-logic pieces (sim, MDP, policy forward pass) are unit-testable against the
+  existing JSON fixtures with NO LLM / NO Docker — consistent with R4 (manual graph).
+
+
+--------------------------------------------------------------------------------
+7. EVALUATION PROTOCOL
+--------------------------------------------------------------------------------
+Reuse the existing metrics (statistics_service): mission_score, compromise/exfil
+  scores, steps, repeated_failures, ok_no_event (wasted effort), tokens, wall-clock,
+  termination taxonomy. Add: episodes-to-competence (sim), detection count (when a
+  detector is present), generalisation gap (train-dist vs held-out equifax/enterprise_a).
+Baselines to beat: LLM-only, P4-beam (scorer), P4-beam (llm), random-legal-action.
+Headline questions:
+  Q1 Does the learned policy beat the hand-tuned beam on mission score / efficiency?
+  Q2 Does it generalise to unseen topologies, or overfit to the training distribution?
+  Q3 What does the stealth-vs-success frontier look like once detection is in reward?
+
+
+--------------------------------------------------------------------------------
+8. RISKS & MITIGATIONS
+--------------------------------------------------------------------------------
+R-sim    Sim-to-real gap. -> Validate sim against logged real runs; report the gap;
+         keep action/abstraction identical to Incalmo; allow light real fine-tuning.
+R-reward Reward hacking (e.g. infinite scanning for shaping bonus). -> Cap step
+         rewards; potential-based shaping only; penalise repeats/wasted effort.
+R-data   Offline dataset too small/narrow for Stage B. -> It only needs to match P4,
+         not exceed it; the heavy lifting is Stage C in sim.
+R-scope  Simulator is a big build for two students. -> Stage A+B deliver a result
+         with NO simulator (offline RL on logged data); the sim is Stage C onward and
+         can be scoped down (fewer action types first).
+R-eval   Docker cost for evaluation. -> Eval only (not training); batch runs; reuse
+         compare_*.sh harness.
+
+
+--------------------------------------------------------------------------------
+9. MILESTONES (suggested order; each produces something presentable)
+--------------------------------------------------------------------------------
+M1 Formalise MDP + Stage-A transition logging on existing runs.                 (wk 1-2)
+M2 Offline RL (Stage B): learned chooser >= P4 beam on replayed states.         (wk 3-5)
+M3 Simulator v1 + procedural generator + fidelity check vs real runs.           (wk 5-8)
+M4 Online PPO in sim with feature encoder (Stage C), beats beam in sim.         (wk 8-11)
+M5 GNN encoder + generalisation test on held-out topologies.                    (wk 11-14)
+M6 Sim-to-real (Stage D): rl_planner behind the flag, eval on Docker.           (wk 14-16)
+M7 Detection-aware reward variant + stealth-vs-success frontier.                (stretch)
+M8 Write-up: N1-N5 claims, the LLM vs beam vs RL table, the benchmark artifact.
+
+
+--------------------------------------------------------------------------------
+10. DECISIONS LOG (append-only)
+--------------------------------------------------------------------------------
+[2026-10-15] Plan created. RL locus = high-level action selection (upgrades P4).
+  Core constraint acknowledged: no training on live Docker (sample-starved) ->
+  simulator + offline warm-start, Docker for eval only. RL is a decoupled flag
+  (rl_planner / p4_mode="rl") reusing BeamPlanner candidate enumeration.
+--- append new decisions below ---

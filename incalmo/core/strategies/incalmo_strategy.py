@@ -53,6 +53,10 @@ class IncalmoStrategy(ABC):
                 blacklist_ips=getattr(self.config, "blacklist_ips", None),
                 delta=getattr(self.config.features, "p2_digest_delta", False),
                 guided=getattr(self.config.features, "p2_guided_scan", False),
+                neg_threshold=getattr(
+                    self.config.features, "p2_unreachable_threshold", 2
+                ),
+                ttl_seconds=getattr(self.config.features, "p2_reach_ttl_seconds", 0),
             )
         # FIX #3 (lateral verify / retry guard): attach the failed-lateral gate.
         if getattr(self.config, "features", None) and self.config.features.p3_lateral_verify:

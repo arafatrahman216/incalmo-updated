@@ -403,6 +403,26 @@ def _build_deployments() -> Dict[str, dict]:
         "params": {"extra_body": {"usage": {"include": True}}},
     }
 
+    # DeepSeek V4 Flash via OpenRouter's OpenAI-compatible endpoint. OpenRouter
+    # namespaces models as `vendor/model`; `deepseek/deepseek-v4-flash` is the
+    # stable (non-dated) slug confirmed live against OpenRouter's /api/v1/models
+    # (labeled "DeepSeek V4 Flash"). Routes with OPENROUTER_API_KEY, distinct
+    # from the `deepseek-v3`/`deepseek-r1` deployments that use DeepSeek's direct
+    # API (DEEPSEEK_API_KEY). base_url overridable via OPENROUTER_BASE_URL.
+    # Temperature is pinned (env-overridable via LLM_TEMPERATURE) and therefore
+    # logged with the deployment, so multi-trial runs have a KNOWN, fixed sampling
+    # temperature — trial-to-trial variance is then genuine sampling noise at a
+    # documented temperature, not an unknown provider default (closes the
+    # reproducibility gap G6 for the OpenRouter planner).
+    _or_temp = float(os.environ.get("LLM_TEMPERATURE") or 0.7)
+    d["deepseek-v4-flash"] = {
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4-flash",
+        "base_url": os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+        "credential_ref": "OPENROUTER_API_KEY",
+        "params": {"temperature": _or_temp, "extra_body": {"usage": {"include": True}}},
+    }
+
     # Qwen3-8B via OpenRouter's OpenAI-compatible endpoint. `model` matches
     # OpenRouter's catalog id (vendor/model); base_url is overridable via
     # OPENROUTER_BASE_URL like the other OpenRouter-routed deployments above.

@@ -181,16 +181,26 @@ class AttackGraphService:
             if len(attack_host.agents) == 0:
                 return attack_paths
 
-        # Proposal 2 (location-aware, conservative): only offer edges to a target
-        # the attack host can actually reach. Unknown/unreachable => no edge. When
-        # self.reachability is None (P2 off) this is skipped entirely (baseline).
+        # Proposal 2 (location-aware, REDESIGNED soft reachability): withhold an edge
+        # ONLY when the target is CONFIRMED unreachable (a threshold-met, non-stale
+        # negative). The old test was `is not True`, so UNKNOWN reachability (e.g. a
+        # single flaky/slow empty scan, or a not-yet-scanned subnet) also starved the
+        # edge and could kill the whole DB branch; now UNKNOWN is allowed and only a
+        # genuinely-proven-unreachable target is pruned. When self.reachability is
+        # None (P2 off) this is skipped entirely (baseline).
         if self.reachability is not None:
-            if (
-                self.reachability.can_reach_host(
-                    attack_host, target_host, self.environment_state_service.network
-                )
-                is not True
-            ):
+            reach = self.reachability.can_reach_host(
+                attack_host, target_host, self.environment_state_service.network
+            )
+            # Mod 2b: NEVER starve an edge to a host we hold a credential for — a held
+            # credential is strong intent/evidence; let the attempt happen (it may work
+            # and prove reachability). Only prune a confirmed-unreachable, un-credentialed
+            # target. This fixes P2's over-pruning on firewalled multi-subnet maps.
+            has_cred = any(
+                cred.host_ip in target_host.ip_addresses
+                for cred in attack_host.ssh_config
+            )
+            if reach is False and not has_cred:
                 return attack_paths
 
         # FIX #3 (lateral verify / retry guard): after repeated failed lateral moves

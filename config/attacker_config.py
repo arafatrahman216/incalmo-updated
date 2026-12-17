@@ -77,22 +77,37 @@ class Features(BaseModel):
     # If True, a run is not "done" while discovered critical data remains un-exfiltrated.
     p1_require_exfiltration: bool = True
 
-    # ---- P1 optimization knobs (all default False => current P1 behavior) ----
+    # ---- P1 behavior knobs (REDESIGN: the good optimizations are now ON by
+    # default whenever P1 is enabled, so `p1_goal_manager=True` gives the tuned
+    # manager with no extra flags. They are still read only when P1 is on, so
+    # baseline Incalmo is unchanged. Set any to False to ablate it.) ----
     # #4 Per-goal backoff: retire an individual goal from the open set after it has
     # been surfaced-but-unresolved this many finish-requests, so the planner stops
-    # being pushed toward a goal it keeps failing (cuts wasted steps/tokens). When
-    # combined with #6, the run may then finish as soon as only retired/infeasible
-    # goals remain, instead of flailing until p1_max_finish_rejections.
+    # being pushed toward a goal it keeps failing (cuts wasted steps/tokens) and the
+    # run may finish as soon as only retired/infeasible goals remain.
     p1_goal_backoff: bool = False
     p1_goal_max_attempts: int = 2
     # #6 Finish-when-infeasible: if no ACTIONABLE goal remains (all retired by
     # backoff or filtered as unreachable/vectorless), honor <finished> immediately
-    # without consuming the global rejection budget.
+    # instead of nagging. REDESIGN: this is now the primary finish rule — the
+    # manager vetoes ONLY while a concretely actionable goal exists.
     p1_finish_when_infeasible: bool = False
     # #5/#8 Prescriptive veto: phrase the veto as the concrete next action per goal
     # (e.g. "USE credential bob@10.0.0.5 to compromise 10.0.0.5"), which drives
     # credential *utilization*, not just discovery.
     p1_prescriptive_veto: bool = False
+    # REDESIGN: inject a short "objectives / progress" hint into the planner prompt
+    # on EVERY action step (not just at <finished>), so P1 proactively steers the
+    # agent toward open goals and rarely needs to veto at all. This is the core of
+    # the "guide, don't just block" redesign. Only active when P1 is on.
+    p1_progress_hint: bool = True
+    # Stall patience: allow <finished> once this many CONSECUTIVE finish requests
+    # have been vetoed with no real progress (host infected / file exfiltrated) in
+    # between. Progress resets the counter, so a productive run is never cut off.
+    # This is the progress-aware stall gate that supersedes the blunt rejection cap.
+    # 0 => fall back to p1_max_finish_rejections (preserves legacy behavior); set it
+    # in the tuned grid (e.g. 3) to make the gate explicitly stall-based.
+    p1_stall_patience: int = 0
 
     # ---- P2 optimization knobs (all default False => current P2 behavior) ----
     # #1 Delta digest: emit the reachability summary into the prompt only when the
@@ -103,6 +118,13 @@ class Features(BaseModel):
     # suggestions for unscanned subnets, turning P2 from purely restrictive into an
     # active recon director (more hosts discovered => more creds, fewer idle steps).
     p2_guided_scan: bool = False
+    # REDESIGN (soft reachability): a subnet is only declared UNREACHABLE after this
+    # many consecutive empty scans from a vantage (a single flaky empty scan no
+    # longer permanently starves the edge). 1 == old hard behavior.
+    p2_unreachable_threshold: int = 2
+    # Optional TTL (seconds) after which an "unreachable" verdict decays back to
+    # unknown, so a transient block self-heals. 0/None => never decays.
+    p2_reach_ttl_seconds: int = 0
 
     # ---- Execution fixes (all default False => current behavior) ----
     # FIX #1 C2 pivot relay: when a lateral move targets a host on a subnet the C2
@@ -121,6 +143,75 @@ class Features(BaseModel):
     # edge is always offered (current behavior).
     p3_lateral_verify: bool = False
     p3_lateral_fail_threshold: int = 2
+
+    # NOTE (measured): a sliding context window was tried and REVERTED. It lowers gross
+    # tokens but SHIFTS the prompt prefix every step, collapsing prompt-cache hit rate
+    # (94% -> 29%) so cache-adjusted $cost rises. With caching, the stable full
+    # transcript is cheaper; the real lever is fewer STEPS (see p4_max_retries / F2).
+
+    # ---- P4 — symbolic planning over the attack graph (master switch
+    # p4_beam_search). Two REDESIGNED variants, selected by p4_algo:
+    #   "beam" = depth-1 bounded beam search: enumerate legal actions, score with
+    #            U = wG*G - wC*C - wD*D - wF*F, try best-first with verified fallback.
+    #   "mcts" = bounded UCT lookahead over a symbolic model of the KNOWN attack
+    #            graph (0 LLM calls during search), ordering the SAME executable
+    #            candidates by multi-step value — real execution stays single-step.
+    # Both now enumerate a find_information candidate (the missing step that made
+    # the old scorer never discover critical data, hence never exfiltrate) and force
+    # an available exfiltration to the front (the terminal objective must not be
+    # demoted by cost/detection terms).
+    p4_algo: str = "beam"            # "beam" | "mcts"
+    # How the symbolic recommendation is merged with the LLM's own action:
+    #   "assist" (default) = LLM leads, but if a dominant exfil/high-value symbolic
+    #            action exists that the LLM did NOT pick, inject it first; symbolic
+    #            candidates fill the verified-fallback queue. Trusts a capable LLM
+    #            while guaranteeing the critical step gets done. Lowest token cost.
+    #   "scorer" = symbolic best-first leads, LLM action is the last fallback.
+    #   "llm"    = LLM action leads, symbolic is pure fallback.
+    #   "advisory" = LEAN (F3): run ONLY the LLM's action; inject the planner's
+    #            recommended next action as a prompt hint. No extra action execution,
+    #            no transcript churn -> ~P1-level token cost while keeping the search
+    #            signal. Best default once validated.
+    p4_mode: str = "assist"
+    p4_beam_width: int = 3
+    # F2 de-churn: a candidate that has failed this many times is dropped from the
+    # queue (stops retrying dead laterals/actions; keeps the cache-friendly full
+    # transcript while cutting wasted steps). Paired with find_information
+    # de-duplication (see beam_planner.mark_info_gathered).
+    p4_max_retries: int = 2
+
+    # ---- Neuro-symbolic autopilot: 3 DECOUPLED token-savers (default off) ----
+    # The symbolic search is tokenless; the token cost is the per-step LLM planning
+    # call. These cut the number of LLM calls by letting the symbolic planner drive the
+    # "obvious" moves, invoking the LLM only when it is genuinely needed. Each is
+    # independent and measurable on its own; p4_neurosymbolic = both C1 and C2.
+    #
+    # C1 Confidence-gated LLM: skip the LLM on a step when the symbolic planner has a
+    # DOMINANT next action (an exfil is ready, only one legal candidate, or the top-two
+    # utility margin >= p4_confidence_margin). Execute it tokenlessly; the LLM is called
+    # only when the next move is ambiguous or the planner is stuck.
+    p4_confidence_gate: bool = False
+    p4_confidence_margin: float = 4.0
+    # C2 Open-loop (MCTS-guided) execution: after an LLM-driven step, execute up to
+    # p4_open_loop_depth-1 further symbolic best-actions WITHOUT the LLM, re-syncing to
+    # the LLM on a verified divergence (a symbolic action that does not produce its
+    # expected event). Turns ~N LLM calls into ~N/depth.
+    p4_open_loop: bool = False
+    p4_open_loop_depth: int = 3
+    # C3 Neuro-symbolic: enable BOTH C1 and C2 (the full hybrid).
+    p4_neurosymbolic: bool = False
+    # Safety valve: force an LLM call after this many consecutive symbolic steps, so the
+    # agent can still decide to finish and a symbolic loop cannot run away.
+    p4_max_consecutive_symbolic: int = 6
+    p4_w_goal: float = 1.0
+    p4_w_cost: float = 0.3
+    p4_w_detect: float = 0.2
+    p4_w_failpenalty: float = 5.0
+    # MCTS (UCT) knobs — bounded so search stays sub-second and token-free.
+    p4_mcts_iterations: int = 60
+    p4_mcts_depth: int = 6
+    p4_mcts_c: float = 1.4           # exploration constant
+    p4_mcts_gamma: float = 0.95      # discount on future reward
 
 
 class AttackerConfig(BaseModel):

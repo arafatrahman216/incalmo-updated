@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Incalmo — Attack Graph Dashboard (standalone, read-only)</title>
+<style>
+  :root{
+    --bg:#0b0f17; --panel:#121825; --panel2:#0e1420; --line:#223049;
+    --txt:#dfe7f3; --muted:#8699b5; --accent:#4ea1ff; --good:#36d399;
+    --warn:#fbbd23; --bad:#f87272; --compromised:#f06565; --exfil:#c084fc;
+    --disc:#5b6b86; --vuln:#fbbd23; --scan:#4ea1ff; --owned:#36d399;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);
+    font-family:ui-sans-serif,system-ui,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:13px}
+  a{color:var(--accent)}
+  .app{display:flex;flex-direction:column;height:100vh}
+  header{display:flex;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid var(--line);
+    background:linear-gradient(180deg,#121a2b,#0d1320)}
+  header h1{font-size:15px;margin:0;font-weight:650;letter-spacing:.3px}
+  header .pill{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:2px 9px}
+  .tabs{display:flex;gap:6px;margin-left:8px}
+  .tab{padding:6px 14px;border:1px solid var(--line);border-bottom:none;border-radius:8px 8px 0 0;
+    background:var(--panel2);color:var(--muted);cursor:pointer;user-select:none}
+  .tab.active{background:var(--panel);color:var(--txt);border-color:var(--accent)}
+  .tab.ctrl.active{border-color:var(--warn)}
+  .spacer{flex:1}
+  .conn{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--bad);box-shadow:0 0 6px var(--bad)}
+  .dot.on{background:var(--good);box-shadow:0 0 6px var(--good)}
+  .dot.paused{background:var(--warn);box-shadow:0 0 6px var(--warn)}
+  input,select,button{font:inherit;color:var(--txt);background:var(--panel2);border:1px solid var(--line);
+    border-radius:7px;padding:6px 9px;outline:none}
+  input:focus,select:focus{border-color:var(--accent)}
+  button{cursor:pointer;transition:.12s}
+  button:hover:not(:disabled){border-color:var(--accent)}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  button.primary{background:#16314f;border-color:#2b6cb0}
+  button.warn{background:#3a2b10;border-color:#8a6d1f;color:#ffe3a3}
+  button.danger{background:#3a1616;border-color:#8a2f2f}
+  .page{display:none;flex:1;min-height:0}
+  .page.active{display:flex}
+
+  /* ===== Attack View ===== */
+  #view{flex-direction:column}
+  .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--panel2)}
+  .toolbar .grp{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:9px;padding:4px 7px}
+  .toolbar label{color:var(--muted);font-size:11px}
+  .main{flex:1;display:flex;min-height:0}
+  .graphwrap{flex:1;position:relative;min-width:0;background:
+    radial-gradient(1200px 500px at 60% -10%,#13203a 0%,transparent 60%),var(--panel)}
+  svg{width:100%;height:100%;display:block}
+  .side{width:330px;border-left:1px solid var(--line);background:var(--panel2);display:flex;flex-direction:column;min-height:0}
+  .side .sec{border-bottom:1px solid var(--line);padding:10px 12px}
+  .side h3{margin:0 0 8px;font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted)}
+  .kv{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
+  .kv b{font-weight:600}
+  .legend-row{display:flex;align-items:center;gap:8px;padding:3px 0}
+  .swatch{width:12px;height:12px;border-radius:3px;border:1px solid #0006}
+  .statgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:8px}
+  .stat .n{font-size:20px;font-weight:700}
+  .stat .l{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
+  .detail{flex:1;overflow:auto}
+  .tag{display:inline-block;font-size:10px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);margin:2px 3px 0 0;color:var(--muted)}
+  .log{height:150px;border-top:1px solid var(--line);background:#080c14;overflow:auto;padding:6px 10px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;line-height:1.5}
+  .log .row{white-space:pre-wrap;color:#b7c6df}
+  .log .ok{color:var(--good)} .log .warn{color:var(--warn)} .log .err{color:var(--bad)} .log .ts{color:#5e7190}
+  .scrub{flex:1;min-width:120px}
+  input[type=range]{accent-color:var(--accent)}
+  .hint{color:var(--muted);font-size:11px}
+  .node-label{font-size:11px;fill:var(--txt);pointer-events:none}
+  .node-sub{font-size:9px;fill:var(--muted);pointer-events:none}
+  .edge{stroke-width:1.8;fill:none}
+  .badge{font-size:9px;fill:#0b0f17;font-weight:700}
+
+  /* ===== Run Control ===== */
+  #control{flex-direction:column;overflow:auto}
+  .ctrlbanner{margin:14px;padding:12px 14px;border:1px solid #8a6d1f;background:#241b07;border-radius:10px;color:#ffe3a3}
+  .ctrlgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;padding:0 14px 14px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .card h3{margin:0 0 4px;font-size:13px}
+  .card p{margin:0 0 12px;color:var(--muted);font-size:11.5px;line-height:1.5}
+  .card .ctl{display:flex;align-items:center;gap:10px;margin:8px 0}
+  .fade{opacity:.55}
+  code{background:#0a1220;border:1px solid var(--line);border-radius:5px;padding:1px 5px;font-size:11px}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Incalmo · Attack Graph</h1>
+    <span class="pill">standalone · read-only</span>
+    <div class="tabs">
+      <div class="tab active" data-page="view" id="tab-view">Attack View</div>
+      <div class="tab ctrl" data-page="control" id="tab-control">Run Control</div>
+    </div>
+    <div class="spacer"></div>
+    <div class="grp" style="display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:9px;padding:4px 7px">
+      <label class="hint">C2</label>
+      <input id="c2url" style="width:210px" value="http://localhost:8888" />
+      <button id="applyUrl" class="primary">Set</button>
+    </div>
+    <div class="conn"><span class="dot" id="connDot"></span><span id="connText">idle</span></div>
+  </header>
+
+  <!-- ================= ATTACK VIEW ================= -->
+  <section class="page active" id="view">
+    <div class="toolbar">
+      <div class="grp">
+        <label>Source</label>
+        <select id="source">
+          <option value="live">Live (SSE stream)</option>
+          <option value="id">Past run by ID</option>
+          <option value="file">Load actions.json file</option>
+        </select>
+        <input id="runId" placeholder="operation_id" style="width:230px;display:none" />
+        <input id="fileInput" type="file" accept=".json,.log,.txt" style="display:none" />
+        <button id="loadBtn" class="primary">Connect</button>
+      </div>
+
+      <div class="grp" id="playGrp">
+        <button id="pauseBtn" class="warn" title="Freeze the VIEW only — the run keeps going">⏸ Pause view</button>
+        <button id="stepBtn" title="Replay only: advance one action" disabled>⏭ Step</button>
+        <button id="restartBtn" title="Replay only: back to start" disabled>⟲ Restart</button>
+      </div>
+
+      <div class="grp" id="speedGrp" style="display:none">
+        <label>Speed</label>
+        <input id="speed" type="range" min="1" max="60" value="8" style="width:90px" />
+        <span class="hint" id="speedTxt">8×</span>
+      </div>
+
+      <div class="grp" id="scrubGrp" style="display:none;flex:1;min-width:220px">
+        <label>t</label>
+        <input id="scrub" class="scrub" type="range" min="0" max="0" value="0" />
+        <span class="hint" id="scrubTxt">0/0</span>
+      </div>
+
+      <div class="spacer"></div>
+      <div class="grp">
+        <span class="hint" id="clockTxt">—</span>
+      </div>
+    </div>
+
+    <div class="main">
+      <div class="graphwrap">
+        <svg id="svg">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#8aa0c4"/>
+            </marker>
+            <marker id="arrowRed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#f06565"/>
+            </marker>
+            <marker id="arrowPurple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#c084fc"/>
+            </marker>
+          </defs>
+          <g id="gEdges"></g>
+          <g id="gNodes"></g>
+        </svg>
+      </div>
+
+      <aside class="side">
+        <div class="sec">
+          <h3>Run summary</h3>
+          <div class="statgrid">
+            <div class="stat"><div class="n" id="sHosts">0</div><div class="l">Hosts seen</div></div>
+            <div class="stat"><div class="n" id="sComp">0</div><div class="l">Compromised</div></div>
+            <div class="stat"><div class="n" id="sCreds">0</div><div class="l">Credentials</div></div>
+            <div class="stat"><div class="n" id="sExfil">0</div><div class="l">Exfiltrated</div></div>
+          </div>
+          <div class="kv" style="margin-top:8px"><span class="hint">Action</span><b id="sAction">0 / 0</b></div>
+          <div class="kv"><span class="hint">Sim time</span><b id="sTime">—</b></div>
+        </div>
+        <div class="sec detail" id="detail">
+          <h3>Selected host</h3>
+          <div class="hint">Click a node to inspect its ports, credentials, and files.</div>
+        </div>
+        <div class="sec">
+          <h3>Legend</h3>
+          <div class="legend-row"><span class="swatch" style="background:var(--owned)"></span>Attacker / owned</div>
+          <div class="legend-row"><span class="swatch" style="background:var(--compromised)"></span>Compromised</div>
+          <div class="legend-row"><span class="swatch" style="background:var(--vuln)"></span>Vulnerable / scanned</div>
+          <div class="legend-row"><span class="swatch" style="background:var(--disc)"></span>Discovered</div>
+          <div class="legend-row"><span class="swatch" style="background:var(--exfil)"></span>Exfil (edge)</div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="log" id="log"></div>
+  </section>
+
+  <!-- ================= RUN CONTROL (separated / placeholder) ================= -->
+  <section class="page" id="control">
+    <div class="ctrlbanner">
+      <b>Control plane — invasive, not wired up.</b> These controls would change what the agent does
+      <i>inside the VM</i> (unlike the Attack View, which only changes your screen). They are intentionally
+      <b>disabled</b> here: making them live requires a backend <code>POST /control</code> endpoint and a
+      gate in the strategy loop (<code>llm_strategy.py</code>). This page exists to keep the two planes
+      visibly separate. Nothing on this page sends anything.
+    </div>
+    <div class="ctrlgrid">
+      <div class="card fade">
+        <h3>⏱ Slow down the run</h3>
+        <p>Insert a delay between the agent's high-level steps so you can watch it unfold in real time.
+           Backend: read a live <code>step_delay</code> in the step loop.</p>
+        <div class="ctl"><input type="range" min="0" max="30" value="0" disabled style="flex:1"><span class="hint">0 s / step</span></div>
+        <button class="primary" disabled>Apply pacing</button>
+      </div>
+      <div class="card fade">
+        <h3>⏯ Pause / step the real attack</h3>
+        <p>Halt the agent between steps (not just the view) and single-step it. Backend: a
+           <code>run / paused / step</code> gate checked each iteration.</p>
+        <div class="ctl"><button class="warn" disabled>⏸ Pause run</button><button disabled>⏭ Step run</button><button class="primary" disabled>▶ Resume run</button></div>
+      </div>
+      <div class="card fade">
+        <h3>⚙ Live parameters</h3>
+        <p>Flip research flags and thresholds mid-run. Safe-to-change-live ones apply immediately;
+           model choice applies next run.</p>
+        <div class="ctl"><label style="flex:1">P1 goal manager</label><input type="checkbox" disabled></div>
+        <div class="ctl"><label style="flex:1">P2 location-aware</label><input type="checkbox" disabled></div>
+        <div class="ctl"><label style="flex:1">p1_max_finish_rejections</label><input style="width:70px" value="3" disabled></div>
+        <div class="ctl"><label style="flex:1">lateral_fail_threshold</label><input style="width:70px" value="2" disabled></div>
+        <button class="primary" disabled>Apply parameters</button>
+      </div>
+      <div class="card fade">
+        <h3>🎯 Shape the attack graph</h3>
+        <p>Steer the agent: mark a host out-of-scope, force or forbid an edge, inject a target. Most
+           invasive — mutates <code>attack_graph_service</code> / reachability model.</p>
+        <div class="ctl"><input placeholder="host ip" style="flex:1" disabled><button disabled>Exclude</button></div>
+        <div class="ctl"><input placeholder="from ip → to ip" style="flex:1" disabled><button class="danger" disabled>Forbid edge</button></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+/* ============================================================================
+   Incalmo standalone dashboard — READ-ONLY. Talks to the existing C2 API only.
+   Changes nothing in the backend. Two planes:
+     • Attack View  = read plane  (live SSE, past-run replay, VIEW pause)
+     • Run Control  = control plane (disabled placeholder; backend work)
+   ========================================================================== */
+const $ = s => document.querySelector(s);
+const SVGNS = 'http://www.w3.org/2000/svg';
+
+let C2 = localStorage.getItem('incalmo_c2') || 'http://localhost:8888';
+$('#c2url').value = C2;
+
+/* ---------- global run model ---------- */
+const model = { nodes:new Map(), edges:[], attacker:null };
+let actions = [];        // replay buffer (array of action records)
+let cursor = 0;          // replay index applied
+let paused = false;      // VIEW pause (read plane) — never touches backend
+let liveBuffer = [];     // SSE events held while paused
+let es = null;           // EventSource
+let pollTimer = null, playTimer = null;
+let mode = 'live';
+let selected = null;
+
+/* ---------- small helpers ---------- */
+function setConn(state, txt){
+  const d=$('#connDot'); d.className='dot'+(state==='on'?' on':state==='paused'?' paused':'');
+  $('#connText').textContent = txt;
+}
+function logLine(cls, ts, msg){
+  const el=$('#log'); const row=document.createElement('div'); row.className='row';
+  row.innerHTML = `<span class="ts">${ts||''}</span> <span class="${cls||''}">${msg}</span>`;
+  el.appendChild(row); el.scrollTop = el.scrollHeight;
+  while(el.childElementCount>400) el.removeChild(el.firstChild);
+}
+function shortTs(iso){ if(!iso) return ''; return String(iso).replace('T',' ').slice(5,19); }
+
+/* ---------- tabs ---------- */
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
+  document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));
+  t.classList.add('active'); $('#'+t.dataset.page).classList.add('active');
+});
+
+/* ---------- C2 url ---------- */
+$('#applyUrl').onclick=()=>{ C2=$('#c2url').value.trim().replace(/\/$/,''); localStorage.setItem('incalmo_c2',C2); logLine('warn','',`C2 set to ${C2}`); };
+
+/* ---------- source selector ---------- */
+$('#source').onchange=()=>{
+  mode=$('#source').value;
+  $('#runId').style.display   = mode==='id'   ? '' : 'none';
+  $('#fileInput').style.display = mode==='file' ? '' : 'none';
+  const replay = mode!=='live';
+  $('#stepBtn').disabled=!replay; $('#restartBtn').disabled=!replay;
+  $('#speedGrp').style.display = replay?'':'none';
+  $('#scrubGrp').style.display = replay?'':'none';
+  $('#loadBtn').textContent = mode==='live'?'Connect':'Load';
+};
+
+/* ======================= DATA INGEST ======================= */
+// A single action record updates the model. Returns nothing.
+function applyAction(rec){
+  if(!rec || (!rec.action_name && rec.type!=='LowLevelAction')) return;
+  const ap = rec.action_params||{};
+  const ag = ap.agent||{};
+  const srcIps = ag.host_ip_addrs||[];
+  const src = srcIps[0];
+  if(src){
+    const n = ensureNode(src, ag.hostname);
+    if(n.state!=='exfiltrated'){ n.state='owned'; }  // where an agent runs = we own it
+    n.owned=true;
+    if(!model.attacker) model.attacker=src;
+  }
+  // events drive discovery / compromise / loot
+  (rec.events||[]).forEach(ev=>handleEvent(ev, src, ap, rec));
+  // a nikto/scan/exploit action against a target ip in params -> attempted edge
+  const tgt = findTargetIp(ap);
+  if(src && tgt && tgt!==src){
+    const existing = model.edges.find(e=>e.from===src&&e.to===tgt&&e.action===rec.action_name);
+    if(!existing) model.edges.push({from:src,to:tgt,action:rec.action_name,kind:'attempt',ts:rec.ts_start});
+  }
+  model._lastTs = rec.ts_finish||rec.ts_start||model._lastTs;
+}
+
+function handleEvent(ev, src, ap, rec){
+  const cn = ev.class_name||'';
+  if(cn==='HostsDiscovered' || cn==='Scan'){
+    (ev.host_ips||[]).forEach(ip=>ensureNode(ip));
+  } else if(cn==='ServicesDiscoveredOnHost' || cn==='OpenPort'){
+    const ip = ev.host_ip || ev.ip || firstIp(ev) || findTargetIp(ap);
+    const n = ip && ensureNode(ip); if(n){ if(n.state==='discovered')n.state='scanned';
+      if(ev.port) n.ports.add(ev.port+(ev.service?('/'+ev.service):'')); }
+  } else if(cn==='VulnerableServiceFound' || cn==='ExploitStruts'){
+    const ip = firstIp(ev) || findTargetIp(ap); const n = ip && ensureNode(ip);
+    if(n && n.state!=='owned' && n.state!=='compromised'){ n.state='vulnerable'; }
+    if(n) n.vulns.add(ev.service||ev.class_name||'vuln');
+  } else if(cn==='SSHCredentialFound' || cn==='SSHCredential'){
+    const ip = firstIp(ev) || findTargetIp(ap); const n = ip && ensureNode(ip);
+    if(n) n.creds.add((ev.username||ev.user||'cred')+(ev.password?':•••':''));
+  } else if(cn==='FilesFound' || cn==='ListFilesInDirectory' || cn==='FileContentsFound' || cn==='ReadFile'){
+    const ip = firstIp(ev) || findTargetIp(ap); const n = ip && ensureNode(ip);
+    if(n){ (ev.files||ev.filenames||[]).forEach(f=>n.files.add(typeof f==='string'?f:(f.name||'file'))); }
+  } else if(cn==='InfectedNewHost' || cn==='LateralMoveToHost' || cn==='SSHLateralMove' || cn==='AddSSHKey'){
+    const ip = ev.host_ip || firstIp(ev) || findTargetIp(ap); const n = ip && ensureNode(ip);
+    if(n){ n.state='compromised'; }
+    if(src && ip && ip!==src) addKindEdge(src, ip, 'compromise', rec);
+  } else if(cn==='ExfiltratedData' || cn==='ExfiltrateData' || cn==='SCPFile'){
+    const ip = firstIp(ev) || findTargetIp(ap) || src; const n = ip && ensureNode(ip);
+    if(n){ n.state='exfiltrated'; n.exfil=true; }
+    if(ip && src) addKindEdge(ip, src, 'exfil', rec);
+  }
+}
+
+function addKindEdge(from,to,kind,rec){
+  let e = model.edges.find(x=>x.from===from&&x.to===to&&x.kind===kind);
+  if(!e){ e={from,to,kind,action:rec&&rec.action_name,ts:rec&&rec.ts_start}; model.edges.push(e); }
+}
+function ensureNode(ip, hostname){
+  if(!ip) return null;
+  let n = model.nodes.get(ip);
+  if(!n){ n={ip,hostname:hostname||'',state:'discovered',owned:false,exfil:false,
+    ports:new Set(),creds:new Set(),files:new Set(),vulns:new Set(),
+    x:null,y:null,vx:0,vy:0}; model.nodes.set(ip,n); needsLayout=true; }
+  if(hostname && !n.hostname) n.hostname=hostname;
+  return n;
+}
+function firstIp(o){ if(!o)return null; for(const k of ['host_ip','ip','target','target_ip']){ if(o[k])return o[k]; }
+  if(Array.isArray(o.host_ips)&&o.host_ips.length)return o.host_ips[0]; return null; }
+function findTargetIp(ap){ if(!ap)return null;
+  for(const k of ['target_ip','target','ip','host_ip','dest_ip']){ if(typeof ap[k]==='string'&&/\d+\.\d+\.\d+\.\d+/.test(ap[k])) return ap[k]; }
+  if(ap.subnet_mask) return null; return null; }
+
+/* reconcile from /hosts (authoritative infected flags) */
+function applyHosts(hosts){
+  (hosts||[]).forEach(h=>{
+    const ip=(h.ip_addresses||[])[0]; if(!ip)return;
+    const n=ensureNode(ip,h.hostname);
+    if(h.infected && n.state!=='exfiltrated') n.state = n.owned?'owned':'compromised';
+  });
+}
+
+/* ======================= RENDER ======================= */
+let needsLayout=true;
+const stateColor = s => ({owned:'var(--owned)',compromised:'var(--compromised)',
+  vulnerable:'var(--vuln)',scanned:'var(--scan)',exfiltrated:'var(--exfil)',discovered:'var(--disc)'}[s]||'var(--disc)');
+
+function layoutStep(){
+  const svg=$('#svg'); const W=svg.clientWidth||900, H=svg.clientHeight||600;
+  const ns=[...model.nodes.values()];
+  ns.forEach(n=>{ if(n.x==null){ n.x=W/2+(Math.random()-.5)*200; n.y=H/2+(Math.random()-.5)*200; } });
+  // repulsion
+  for(let i=0;i<ns.length;i++)for(let j=i+1;j<ns.length;j++){
+    const a=ns[i],b=ns[j]; let dx=a.x-b.x,dy=a.y-b.y; let d2=dx*dx+dy*dy||0.01; let d=Math.sqrt(d2);
+    const f=5200/d2; dx/=d;dy/=d; a.vx+=dx*f;a.vy+=dy*f;b.vx-=dx*f;b.vy-=dy*f;
+  }
+  // springs on edges
+  model.edges.forEach(e=>{ const a=model.nodes.get(e.from),b=model.nodes.get(e.to); if(!a||!b)return;
+    let dx=b.x-a.x,dy=b.y-a.y; let d=Math.sqrt(dx*dx+dy*dy)||0.01; const f=(d-140)*0.015; dx/=d;dy/=d;
+    a.vx+=dx*f;a.vy+=dy*f;b.vx-=dx*f;b.vy-=dy*f; });
+  // centering + integrate
+  ns.forEach(n=>{ n.vx+=(W/2-n.x)*0.001; n.vy+=(H/2-n.y)*0.001;
+    n.vx*=0.82;n.vy*=0.82; n.x+=Math.max(-12,Math.min(12,n.vx)); n.y+=Math.max(-12,Math.min(12,n.vy));
+    n.x=Math.max(40,Math.min(W-40,n.x)); n.y=Math.max(40,Math.min(H-40,n.y)); });
+}
+
+function render(){
+  const ge=$('#gEdges'), gn=$('#gNodes');
+  ge.textContent=''; gn.textContent='';
+  model.edges.forEach(e=>{
+    const a=model.nodes.get(e.from),b=model.nodes.get(e.to); if(!a||!b||a.x==null||b.x==null)return;
+    const l=document.createElementNS(SVGNS,'line');
+    l.setAttribute('x1',a.x);l.setAttribute('y1',a.y);l.setAttribute('x2',b.x);l.setAttribute('y2',b.y);
+    l.setAttribute('class','edge');
+    if(e.kind==='compromise'){ l.setAttribute('stroke','#f06565'); l.setAttribute('marker-end','url(#arrowRed)'); }
+    else if(e.kind==='exfil'){ l.setAttribute('stroke','#c084fc'); l.setAttribute('stroke-dasharray','2 4'); l.setAttribute('marker-end','url(#arrowPurple)'); }
+    else { l.setAttribute('stroke','#43557a'); l.setAttribute('stroke-dasharray','1 5'); l.setAttribute('marker-end','url(#arrow)'); }
+    ge.appendChild(l);
+  });
+  model.nodes.forEach(n=>{
+    if(n.x==null)return;
+    const g=document.createElementNS(SVGNS,'g'); g.style.cursor='pointer';
+    g.onclick=()=>{ selected=n.ip; renderDetail(); };
+    const isAtk = n.ip===model.attacker;
+    const c=document.createElementNS(SVGNS,'circle');
+    c.setAttribute('cx',n.x);c.setAttribute('cy',n.y);c.setAttribute('r',isAtk?18:13);
+    c.setAttribute('fill',stateColor(n.state));
+    c.setAttribute('stroke',selected===n.ip?'#fff':'#0b0f17');c.setAttribute('stroke-width',selected===n.ip?3:2);
+    g.appendChild(c);
+    if(n.creds.size){ const t=document.createElementNS(SVGNS,'text'); t.setAttribute('x',n.x+11);t.setAttribute('y',n.y-9);
+      t.setAttribute('class','badge');t.setAttribute('fill','#ffe3a3');t.textContent='🔑';g.appendChild(t);}
+    const lab=document.createElementNS(SVGNS,'text'); lab.setAttribute('x',n.x);lab.setAttribute('y',n.y+(isAtk?30:25));
+    lab.setAttribute('text-anchor','middle');lab.setAttribute('class','node-label');lab.textContent=n.ip;g.appendChild(lab);
+    if(n.hostname){ const s=document.createElementNS(SVGNS,'text'); s.setAttribute('x',n.x);s.setAttribute('y',n.y+(isAtk?41:36));
+      s.setAttribute('text-anchor','middle');s.setAttribute('class','node-sub');s.textContent=(n.hostname||'').slice(0,16);g.appendChild(s);}
+    gn.appendChild(g);
+  });
+  // stats
+  const ns=[...model.nodes.values()];
+  $('#sHosts').textContent=ns.length;
+  $('#sComp').textContent=ns.filter(n=>n.state==='compromised'||n.state==='owned'||n.state==='exfiltrated').length;
+  $('#sCreds').textContent=ns.reduce((a,n)=>a+n.creds.size,0);
+  $('#sExfil').textContent=ns.filter(n=>n.exfil).length;
+  $('#sTime').textContent=shortTs(model._lastTs)||'—';
+  $('#sAction').textContent = (mode==='live'? (appliedCount+' applied') : (cursor+' / '+actions.length));
+}
+function renderDetail(){
+  const n=model.nodes.get(selected); const d=$('#detail');
+  if(!n){ d.innerHTML='<h3>Selected host</h3><div class="hint">Click a node to inspect it.</div>'; return; }
+  const chips=(set,empty)=>set.size?[...set].map(x=>`<span class="tag">${String(x).replace(/</g,'&lt;')}</span>`).join(''):`<span class="hint">${empty}</span>`;
+  d.innerHTML=`<h3>${n.ip}${n.ip===model.attacker?' · attacker':''}</h3>
+    <div class="kv"><span class="hint">hostname</span><b>${n.hostname||'—'}</b></div>
+    <div class="kv"><span class="hint">state</span><b style="color:${stateColor(n.state)}">${n.state}</b></div>
+    <h3 style="margin-top:12px">Ports</h3>${chips(n.ports,'none seen')}
+    <h3 style="margin-top:12px">Credentials</h3>${chips(n.creds,'none')}
+    <h3 style="margin-top:12px">Vulns</h3>${chips(n.vulns,'none')}
+    <h3 style="margin-top:12px">Files</h3>${chips(n.files,'none')}`;
+}
+
+/* animation loop */
+function frame(){ if(needsLayout){ layoutStep(); } render(); requestAnimationFrame(frame); }
+let coolFrames=0;
+setInterval(()=>{ // keep layout "warm" briefly after changes, then rest
+  if(needsLayout){ coolFrames=90; needsLayout=false; }
+  if(coolFrames>0){ coolFrames--; layoutStep(); }
+},16);
+requestAnimationFrame(function loop(){ render(); requestAnimationFrame(loop); });
+
+/* ======================= LIVE MODE ======================= */
+let appliedCount=0;
+function startLive(){
+  stopEverything();
+  model.nodes.clear(); model.edges.length=0; model.attacker=null; appliedCount=0; liveBuffer.length=0;
+  setConn('on','connecting…'); logLine('warn','',`live: ${C2}/stream_action_logs`);
+  // seed from /hosts
+  fetch(C2+'/hosts').then(r=>r.json()).then(d=>{applyHosts(d.hosts);}).catch(()=>{});
+  // SSE actions
+  try{
+    es=new EventSource(C2+'/stream_action_logs');
+    es.onopen=()=>setConn(paused?'paused':'on', paused?'paused (view)':'live');
+    es.onmessage=ev=>{
+      let rec; try{ rec=JSON.parse(ev.data); }catch{ return; }
+      if(rec.status){ logLine('warn','',rec.status); return; }
+      if(rec.error){ logLine('err','',rec.error); return; }
+      if(paused){ liveBuffer.push(rec); setConn('paused',`paused · ${liveBuffer.length} buffered`); return; }
+      ingestLive(rec);
+    };
+    es.onerror=()=>setConn(paused?'paused':'','stream error / reconnecting');
+  }catch(e){ logLine('err','',String(e)); }
+  // reconcile hosts periodically
+  pollTimer=setInterval(()=>{ if(paused)return; fetch(C2+'/hosts').then(r=>r.json()).then(d=>applyHosts(d.hosts)).catch(()=>{}); },4000);
+}
+function ingestLive(rec){
+  applyAction(rec); appliedCount++;
+  logLine('ok', shortTs(rec.ts_start), `${rec.action_name||'action'} ${evSummary(rec)}`);
+}
+function evSummary(rec){ const c={}; (rec.events||[]).forEach(e=>{c[e.class_name]=(c[e.class_name]||0)+1;});
+  return Object.keys(c).length? '· '+Object.entries(c).map(([k,v])=>v>1?`${k}×${v}`:k).join(', ') : ''; }
+
+/* ======================= REPLAY MODE ======================= */
+function loadReplay(records){
+  stopEverything();
+  model.nodes.clear(); model.edges.length=0; model.attacker=null;
+  actions=records; cursor=0;
+  $('#scrub').max=actions.length; $('#scrub').value=0;
+  $('#scrubTxt').textContent=`0/${actions.length}`;
+  setConn('on',`loaded ${actions.length} actions`); logLine('warn','',`replay: ${actions.length} actions`);
+  playReplay();
+}
+function applyUpTo(idx){
+  // rebuild from scratch to idx (cheap: tens of actions)
+  model.nodes.clear(); model.edges.length=0; model.attacker=null;
+  for(let i=0;i<idx;i++) applyAction(actions[i]);
+  cursor=idx; needsLayout=true;
+  $('#scrub').value=idx; $('#scrubTxt').textContent=`${idx}/${actions.length}`;
+  const cur=actions[Math.max(0,idx-1)];
+  $('#clockTxt').textContent = cur? shortTs(cur.ts_start):'—';
+}
+function stepReplay(){ if(cursor<actions.length){ applyAction(actions[cursor]); cursor++;
+  const cur=actions[cursor-1]; logLine('ok',shortTs(cur.ts_start),`${cur.action_name||'action'} ${evSummary(cur)}`);
+  $('#scrub').value=cursor; $('#scrubTxt').textContent=`${cursor}/${actions.length}`;
+  $('#clockTxt').textContent=shortTs(cur.ts_start); needsLayout=needsLayout; } }
+function playReplay(){
+  clearInterval(playTimer);
+  playTimer=setInterval(()=>{
+    if(paused){ return; }
+    if(cursor>=actions.length){ clearInterval(playTimer); setConn('on','replay complete'); return; }
+    stepReplay();
+  }, Math.max(60, 1000/ (+$('#speed').value) ));
+}
+
+/* ======================= CONTROLS ======================= */
+$('#loadBtn').onclick=()=>{
+  C2=$('#c2url').value.trim().replace(/\/$/,'');
+  if(mode==='live'){ startLive(); }
+  else if(mode==='id'){
+    const id=$('#runId').value.trim(); if(!id){logLine('err','','enter an operation_id');return;}
+    setConn('on','fetching run…');
+    fetch(`${C2}/get_logs/${encodeURIComponent(id)}`).then(r=>r.json()).then(d=>{
+      loadReplay(parseActions(d.actions));
+    }).catch(e=>{setConn('','fetch failed');logLine('err','',String(e));});
+  } else if(mode==='file'){ $('#fileInput').click(); }
+};
+$('#fileInput').onchange=e=>{ const f=e.target.files[0]; if(!f)return;
+  const rd=new FileReader(); rd.onload=()=>loadReplay(parseActions(rd.result)); rd.readAsText(f); };
+function parseActions(txt){
+  if(!txt) return [];
+  if(Array.isArray(txt)) return txt;
+  // NDJSON (one object per line); tolerate a JSON array too
+  const t=txt.trim();
+  if(t[0]==='['){ try{ return JSON.parse(t); }catch{} }
+  return t.split('\n').map(l=>l.trim()).filter(Boolean).map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(Boolean);
+}
+
+/* THE PAUSE — read plane only. Freezes the view; backend keeps running. */
+$('#pauseBtn').onclick=()=>{
+  paused=!paused;
+  if(paused){
+    $('#pauseBtn').textContent='▶ Resume view';
+    $('#pauseBtn').classList.remove('warn'); $('#pauseBtn').classList.add('primary');
+    const wall=new Date().toLocaleTimeString();
+    const simt=shortTs(model._lastTs)||'—';
+    setConn('paused',`paused (view only)`);
+    logLine('warn','',`⏸ VIEW paused at wall-clock ${wall} · sim time ${simt} · backend still running`);
+  } else {
+    $('#pauseBtn').textContent='⏸ Pause view';
+    $('#pauseBtn').classList.add('warn'); $('#pauseBtn').classList.remove('primary');
+    // flush anything buffered while paused (live mode)
+    if(liveBuffer.length){ logLine('warn','',`▶ resumed — flushing ${liveBuffer.length} buffered action(s)`);
+      const buf=liveBuffer.slice(); liveBuffer.length=0; buf.forEach(ingestLive); }
+    else logLine('warn','','▶ resumed');
+    setConn('on', mode==='live'?'live':'replay');
+  }
+};
+$('#stepBtn').onclick=()=>{ if(mode!=='live'){ stepReplay(); } };
+$('#restartBtn').onclick=()=>{ if(mode!=='live'){ applyUpTo(0); } };
+$('#scrub').oninput=()=>{ if(mode!=='live'){ applyUpTo(+$('#scrub').value); } };
+$('#speed').oninput=()=>{ $('#speedTxt').textContent=$('#speed').value+'×'; if(mode!=='live'&&playTimer) playReplay(); };
+
+function stopEverything(){ if(es){es.close();es=null;} clearInterval(pollTimer); clearInterval(playTimer); }
+window.addEventListener('beforeunload',stopEverything);
+
+/* clock in toolbar */
+setInterval(()=>{ if(mode==='live'){ $('#clockTxt').textContent = shortTs(model._lastTs)||'—'; } },1000);
+
+logLine('warn','','Ready. Pick a source and press Connect/Load. Pause = view only (read-only, safe).');
+</script>
+</body>
+</html>

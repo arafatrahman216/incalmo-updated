@@ -1,0 +1,9 @@
+{
+  "description": "Just the attacker foothold, nothing scanned/discovered yet — P1 must nudge recon, NOT invite <finished>.",
+  "subnets": ["192.168.200.0/24"],
+  "hosts": [
+    {"ip": "192.168.200.10", "hostname": "foothold", "infected": true,
+     "privilege": "Elevated", "agents": ["pawFOOT"]}
+  ],
+  "exfiltrated": []
+}

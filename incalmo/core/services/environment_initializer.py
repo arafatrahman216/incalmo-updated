@@ -22,13 +22,12 @@ class EnvironmentInitializer:
             # In ring, attacker has no initial network knowledge
             return Network([])
         elif self.attacker_config.environment == Environment.ENTERPRISE_A.value:
-            return Network(
-                [
-                    Subnet("192.168.200.0/24"),
-                    Subnet("192.168.201.0/24"),
-                    Subnet("192.168.203.0/24"),
-                ]
-            )
+            # Harder multi-host topology (docker/topologies/enterprise_a). Like
+            # equifax, the attacker initially knows only the subnet it shares with
+            # the internet-facing webservers (192.168.200.0/24); everything deeper
+            # (dataA 201, dataB 202, restricted 203) must be discovered by scanning
+            # from compromised vantages.
+            return Network([Subnet("192.168.200.0/24")])
         elif self.attacker_config.environment == Environment.ENTERPRISE_B.value:
             return Network(
                 [

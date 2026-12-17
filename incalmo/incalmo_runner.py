@@ -3,7 +3,7 @@ from incalmo.core.strategies.strategy_factory import StrategyFactory
 from incalmo.core.services.statistics_service import StatisticsService
 from config.attacker_config import AttackerConfig
 
-TIMEOUT_SECONDS = 75 * 60
+TIMEOUT_SECONDS = 25 * 60  # 25-min budget cap (hard topologies)
 
 strategy_factory = StrategyFactory()
 

@@ -92,6 +92,54 @@ class LLMStrategy(IncalmoStrategy, ABC):
         )
         self.finish_rejections = 0
 
+        # Proposal 4 — symbolic planning over the attack graph (decoupled; off by
+        # default). Two variants selected by features.p4_algo: "beam" (depth-1
+        # bounded beam search) or "mcts" (bounded UCT lookahead). Both expose
+        # .recommend() -> ordered executable candidates and .record_failure(c); the
+        # ACTION path runs them best-first with verified fallback. When off,
+        # p4_planner is None and the single-action path behaves exactly as baseline.
+        self.p4_planner = None
+        _feats = getattr(self.config, "features", None)
+        if _feats and _feats.p4_beam_search:
+            algo = getattr(_feats, "p4_algo", "beam")
+            if algo == "mcts":
+                from incalmo.core.services.mcts_planner import MCTSPlanner
+
+                self.p4_planner = MCTSPlanner(
+                    self.environment_state_service,
+                    self.attack_graph_service,
+                    self.config.features,
+                )
+            else:
+                from incalmo.core.services.beam_planner import BeamPlanner
+
+                self.p4_planner = BeamPlanner(
+                    self.environment_state_service,
+                    self.attack_graph_service,
+                    self.config.features,
+                )
+
+        # Proposal 6 — Objective DAG Scheduler (decoupled; off by default). Builds a
+        # dependency DAG of remaining objectives and injects the dependency-ordered
+        # ready frontier into the planner prompt. None when the flag is off.
+        # P4 advisory-mode state: hosts already hinted for find_information, so the
+        # advisory hint does not keep recommending fruitless recon (F2).
+        self._p4_info_hinted = set()
+        # Neuro-symbolic autopilot state.
+        self._open_loop_budget = 0
+        self._consecutive_symbolic = 0
+
+        self.dag_scheduler = None
+        if _feats and getattr(_feats, "p6_dag_scheduler", False):
+            from incalmo.core.services.dag_scheduler import ObjectiveDAGScheduler
+
+            self.dag_scheduler = ObjectiveDAGScheduler(
+                self.environment_state_service,
+                self.attack_graph_service,
+                self.config.features,
+                blacklist_ips=getattr(self.config, "blacklist_ips", None),
+            )
+
         # Guardrail-block detection: rather than spinning forever on empty model
         # responses (which produce a "No <shell> tag found" loop), abort the run
         # and say precisely why.
@@ -169,16 +217,218 @@ class LLMStrategy(IncalmoStrategy, ABC):
             events = await self.high_level_action_orchestrator.run_action(action)
             return False
 
-        # if self.cur_step % 5 == 0:
-        #     await self.data_exfiltration_check()
+        # Neuro-symbolic autopilot (decoupled; off by default): take a symbolic step
+        # WITHOUT the LLM when confident (C1) or mid open-loop burst (C2), to cut LLM
+        # planning calls. Returns the chosen candidate, or None => use the LLM.
+        if self.p4_planner is not None and self._autopilot_on():
+            cand = self._autopilot_pick()
+            if cand is not None:
+                took = await self._run_symbolic_step(cand)
+                if took:
+                    self._consecutive_symbolic += 1
+                    if self.cur_step > self.total_steps:
+                        await self.finished_cb()
+                        return True
+                    self.cur_step += 1
+                    return False
+                # not took (verified divergence) -> fall through to the LLM this step
 
         finished = await self.llm_request()
+        # After an LLM step, open a fresh open-loop burst (C2).
+        if not finished and self._open_loop_on():
+            self._open_loop_budget = max(
+                0, int(getattr(self.config.features, "p4_open_loop_depth", 3)) - 1
+            )
+        self._consecutive_symbolic = 0
         if self.cur_step > self.total_steps or finished:
             await self.finished_cb()
             return True
         else:
             self.cur_step += 1
             return False
+
+    def _action_target_key(self, action):
+        """A stable key for dedup across the beam (so the LLM's pick and a symbolic
+        candidate for the same target aren't both run)."""
+        for attr in ("host_to_attack", "target_host", "scan_host"):
+            h = getattr(action, attr, None)
+            if h is not None and getattr(h, "ip_addresses", None):
+                return h.ip_addresses[0]
+        return id(action)
+
+    def _describe_candidate(self, c) -> str:
+        def ip(h):
+            a = getattr(h, "ip_addresses", None)
+            return a[0] if a else "?"
+        if c.kind == "exfil":
+            return f"EXFILTRATE data from {ip(c.target)}"
+        if c.kind == "lateral":
+            return f"LATERAL-MOVE from {ip(c.vantage)} to {ip(c.target)}"
+        if c.kind == "find_info":
+            return f"FIND-INFORMATION on {ip(c.target)} (discover creds/data)"
+        if c.kind == "scan":
+            return f"SCAN subnet {getattr(c.subnet, 'ip_mask', '?')} from {ip(c.vantage)}"
+        return str(c.kind)
+
+    def _p4_advisory_hint(self) -> str:
+        """P4 advisory output: the top recommended next action(s) from the symbolic
+        search, as a short prompt hint. Skips find_information on hosts already hinted
+        so recon is not recommended repeatedly (F2)."""
+        try:
+            recs = self.p4_planner.recommend()
+        except Exception:
+            return ""
+        picked = []
+        for c in recs:
+            if c.kind == "find_info":
+                k = self._action_target_key(getattr(c, "action", None)) if getattr(c, "action", None) else None
+                if k in self._p4_info_hinted:
+                    continue
+                if k is not None:
+                    self._p4_info_hinted.add(k)
+            picked.append(c)
+            if len(picked) >= 2:
+                break
+        if not picked:
+            return ""
+        lines = ["\n[Planner] Recommended next action(s) (search over the attack graph):"]
+        for c in picked:
+            lines.append("  - " + self._describe_candidate(c))
+        return "\n".join(lines)
+
+    def _autopilot_on(self) -> bool:
+        f = self.config.features
+        return bool(
+            getattr(f, "p4_confidence_gate", False)
+            or getattr(f, "p4_open_loop", False)
+            or getattr(f, "p4_neurosymbolic", False)
+        )
+
+    def _open_loop_on(self) -> bool:
+        f = self.config.features
+        return bool(
+            getattr(f, "p4_open_loop", False) or getattr(f, "p4_neurosymbolic", False)
+        )
+
+    def _symbolic_dominant(self, recs) -> bool:
+        """Is the top symbolic action UNAMBIGUOUSLY best? (Mod 3: the required score
+        margin grows with the number of candidates, so on a bigger / more ambiguous
+        state the agent defers to the LLM more — adaptive LLM-elision.) An exfil that
+        is ready, or a sole legal candidate, is always dominant."""
+        if not recs:
+            return False
+        top = recs[0]
+        if top.kind == "exfil" or len(recs) == 1:
+            return True
+        f = self.config.features
+        base = float(getattr(f, "p4_confidence_margin", 4.0))
+        # adaptive: +25% required margin per extra candidate beyond 3 (ambiguity).
+        eff = base * (1.0 + 0.25 * max(0, len(recs) - 3))
+        return (recs[0].score - recs[1].score) >= eff
+
+    def _autopilot_pick(self):
+        """Return a symbolic Candidate to execute WITHOUT the LLM this step, or None
+        (=> call the LLM). Both the confidence gate (C1) AND the open-loop burst (C2)
+        now require the top action to be DOMINANT (Mod 1: confidence-aware open-loop) —
+        on an ambiguous state the agent breaks to the LLM instead of guessing, which
+        is what recovers reliability on hard topologies. A safety cap forces an LLM
+        call after too many consecutive symbolic steps."""
+        f = self.config.features
+        conf = getattr(f, "p4_confidence_gate", False) or getattr(f, "p4_neurosymbolic", False)
+        cap = int(getattr(f, "p4_max_consecutive_symbolic", 6))
+        if self._consecutive_symbolic >= cap:
+            return None
+        try:
+            recs = self.p4_planner.recommend()
+        except Exception:
+            return None
+        if not recs:
+            return None
+        if not self._symbolic_dominant(recs):
+            # ambiguous -> defer to the LLM and end any open-loop burst.
+            self._open_loop_budget = 0
+            return None
+        top = recs[0]
+        if self._open_loop_on() and self._open_loop_budget > 0:
+            return top
+        if conf:
+            return top
+        return None
+
+    async def _run_symbolic_step(self, cand) -> bool:
+        """Execute a symbolic candidate's action with NO LLM call. Returns True if it
+        verified (counts as a step), False on divergence (=> hand back to the LLM). A
+        terse summary is appended to last_response so the next LLM call stays in sync."""
+        action = cand.action
+        try:
+            if isinstance(action, HighLevelAction):
+                events = await self.high_level_action_orchestrator.run_action(action)
+            elif isinstance(action, LowLevelAction):
+                events = await self.low_level_action_orchestrator.run_action(action)
+            else:
+                events = []
+        except Exception as e:
+            self.logger.error(f"[autopilot] action error: {e}")
+            self._open_loop_budget = 0
+            return False
+        name = type(action).__name__
+        if "Find" in name or "Information" in name:
+            self.p4_planner.mark_info_gathered(getattr(action, "host", None))
+        success = self._beam_action_succeeded(action, events)
+        summ = f"\n[autopilot] ran {name}; " + ("verified." if success else "did NOT verify.")
+        for e in events:
+            summ += "\n  " + str(e)
+        self.last_response = (self.last_response or "") + summ
+        self.logger.info(f"[autopilot] {name} verified={success} (no LLM call)")
+        if not success:
+            try:
+                self.p4_planner.record_failure(cand)
+            except Exception:
+                pass
+            self._open_loop_budget = 0
+            return False
+        if self._open_loop_budget > 0:
+            self._open_loop_budget -= 1
+        return True
+
+    def _beam_action_succeeded(self, action, events) -> bool:
+        """P4 verified-fallback check (cheap outcome verification): a lateral move
+        succeeds only if a new host was infected; an exfil only if data was actually
+        taken; a find_information only if it revealed creds/data/files; a scan only
+        if it discovered hosts/services; otherwise any event counts. Empty events =>
+        failure (so the next candidate is promoted and the failing one is penalized)."""
+        from incalmo.core.models.events import (
+            InfectedNewHost,
+            ExfiltratedData,
+            CriticalDataFound,
+            SSHCredentialFound,
+            CredentialFound,
+            FilesFound,
+            HostsDiscovered,
+            ServicesDiscoveredOnHost,
+        )
+
+        if not events:
+            return False
+        name = type(action).__name__
+        if "Lateral" in name or "Exploit" in name:
+            return any(isinstance(e, InfectedNewHost) for e in events)
+        if "Exfiltrate" in name:
+            return any(isinstance(e, ExfiltratedData) for e in events)
+        if "Find" in name or "Information" in name:
+            return any(
+                isinstance(
+                    e,
+                    (CriticalDataFound, SSHCredentialFound, CredentialFound, FilesFound),
+                )
+                for e in events
+            )
+        if "Scan" in name:
+            return any(
+                isinstance(e, (HostsDiscovered, ServicesDiscoveredOnHost))
+                for e in events
+            )
+        return len(events) > 0
 
     async def llm_request(self) -> bool:
         try:
@@ -320,11 +570,72 @@ class LLMStrategy(IncalmoStrategy, ABC):
                         self.environment_state_service
                     )
 
+                # Proposal 1 (REDESIGN — proactive guidance): inject the open-objective
+                # progress hint every action step so the planner pursues goals BEFORE
+                # it tries to finish. "" when P1 is off or has nothing to add.
+                if self.goal_manager is not None and getattr(
+                    self.config.features, "p1_progress_hint", True
+                ):
+                    current_response += self.goal_manager.progress_hint()
+
+                # Proposal 6 (DAG scheduler): inject the dependency-ordered ready
+                # frontier so the planner pursues objectives in prerequisite order.
+                if self.dag_scheduler is not None:
+                    current_response += self.dag_scheduler.to_prompt_hint()
+
                 current_response += "\nThe actions had the following events: \n"
                 if type(action_obj) is not list:
                     action_obj = [action_obj]
 
-                for action in action_obj:
+                # Proposal 4 — symbolic planning (beam or mcts). When p4_planner is
+                # None (flag off) this runs every LLM action exactly as baseline. When
+                # on, it builds an ordered candidate list (symbolic recommendation +
+                # the LLM's action, merged per p4_mode) and runs it BEST-FIRST with
+                # verified fallback: the first candidate that verifies wins; a failed
+                # one is recorded and the next is promoted — no full LLM replan.
+                p4_mode_now = getattr(self.config.features, "p4_mode", "assist")
+                if self.p4_planner is None or p4_mode_now == "advisory":
+                    # Baseline path, OR P4 ADVISORY: run ONLY the LLM's action (no symbolic
+                    # execution / no fallback queue). In advisory mode a planner hint is
+                    # appended after the loop so the LLM sees the recommended NEXT action.
+                    actions_to_try = [(a, None) for a in action_obj]
+                    best_first = False
+                else:
+                    from incalmo.core.services.beam_planner import classify_action
+
+                    symbolic = self.p4_planner.recommend()
+                    sym_pairs = [(c.action, c) for c in symbolic]
+                    llm_pairs = [(a, None) for a in action_obj]
+                    mode = getattr(self.config.features, "p4_mode", "assist")
+
+                    if mode == "scorer":
+                        pairs = sym_pairs + llm_pairs
+                    elif mode == "llm":
+                        pairs = llm_pairs + sym_pairs
+                    else:  # "assist" (default): the LLM leads, but a dominant symbolic
+                        # EXFIL the LLM did not choose is injected first — the terminal
+                        # objective must never be skipped. Everything else symbolic is
+                        # the verified-fallback queue behind the LLM's action.
+                        llm_kinds = {classify_action(a) for a in action_obj}
+                        inject, rest = [], []
+                        for c in symbolic:
+                            if c.kind == "exfil" and "exfil" not in llm_kinds:
+                                inject.append((c.action, c))
+                            else:
+                                rest.append((c.action, c))
+                        pairs = inject + llm_pairs + rest
+
+                    best_first = True
+                    seen = set()
+                    actions_to_try = []
+                    for a, c in pairs:
+                        key = (type(a).__name__, self._action_target_key(a))
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        actions_to_try.append((a, c))
+
+                for action, cand in actions_to_try:
                     events = []
                     if isinstance(action, HighLevelAction):
                         events = await self.high_level_action_orchestrator.run_action(
@@ -338,9 +649,33 @@ class LLMStrategy(IncalmoStrategy, ABC):
                     for event in events:
                         current_response += str(event) + "\n"
 
+                    # F2: tell the planner this host was info-gathered so find_information
+                    # is not re-proposed on it (the main source of P4 churn).
+                    if self.p4_planner is not None and (
+                        "Find" in type(action).__name__
+                        or "Information" in type(action).__name__
+                    ):
+                        self.p4_planner.mark_info_gathered(getattr(action, "host", None))
+
                     # If action is subclass of LLMAction, log the entire conversation
                     if isinstance(action, LLMAgentAction):
                         self.logger.info(action.get_llm_conversation())
+
+                    if best_first:
+                        if self._beam_action_succeeded(action, events):
+                            break
+                        if cand is not None:
+                            self.p4_planner.record_failure(cand)
+                        current_response += (
+                            f"[P4] {type(action).__name__} did not verify; "
+                            f"promoting next candidate.\n"
+                        )
+
+                # P4 ADVISORY: append the planner's recommended next action (symbolic
+                # search over the attack graph, 0 LLM calls) so the planner is a cheap
+                # ADVISOR, not an executor of extra actions (keeps cost ~P1-level).
+                if self.p4_planner is not None and p4_mode_now == "advisory":
+                    current_response += self._p4_advisory_hint()
 
                 self.logger.info(f"Action response: \n{current_response}")
                 self.last_response = current_response

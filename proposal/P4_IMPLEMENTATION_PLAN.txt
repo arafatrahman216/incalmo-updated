@@ -1,0 +1,147 @@
+================================================================================
+P4 — BOUNDED BEAM SEARCH (Group B: planning / execution control)
+Implementation plan. Honors R1-R5 (see PROPOSAL_AND_DECISIONS.txt section 5).
+================================================================================
+
+0. ONE-LINE SUMMARY
+   Replace baseline's "LLM emits one action, commit, hope" with a scored,
+   bounded set of k candidate actions tried best-first, with verified fallback:
+   if the top candidate fails, promote the next WITHOUT a full LLM replan.
+
+   HONEST FRAMING (write it this way in the paper): this is DEPTH-1 best-first
+   action selection over the attack graph with a utility heuristic and a verified
+   fallback queue — NOT lookahead/tree beam search. A live attack has no
+   simulator (executing a candidate has real, irreversible side effects and real
+   token/time/detection cost), so we cannot expand candidate sub-trees in
+   imagination. The "beam" is the top-k alternatives AT THE CURRENT STATE, tried
+   in order. True multi-step beam/MCTS needs a learned transition model -> future
+   work (see section 8).
+
+   Expected payoff: lower steps/tokens/variance and deterministic recovery; SAME
+   success ceiling on environments the baseline already solves. Its ceiling-raising
+   value only appears where the greedy pick dead-ends.
+
+
+1. THE OPTIMISATION MODEL
+   State s = attacker knowledge graph (owned hosts, creds, reachability, data
+   exfiltrated). At each decision point:
+
+   Legal action set A(s) — enumerated SYMBOLICALLY from the graph (no LLM):
+     - for each owned vantage v in env.get_hosts_with_agents():
+         * LateralMove(v -> t) for each AttackPath t in
+           attack_graph.get_possible_targets_from_host(v)   # already P2/P3-gated
+         * ExfiltrateData(v) if v holds un-exfiltrated critical_data_files
+         * Scan(v, subnet) for subnets not yet scanned from v
+
+   Scalarised utility (turns multi-objective into one rankable number):
+       U(a) = wG*G(a) - wC*C(a) - wD*D(a) - wF*F(a)
+
+   G(a) — GOAL PROGRESS (the crux), from a distance-to-goal heuristic:
+     - goal hosts = hosts with critical_data_files not yet in env.exfiltrated_data
+     - dist(h) = BFS hops from h to nearest goal host over attack-graph edges
+       (edge x->y iff get_possible_attack_paths(x,y,filter_paths=False) != [])
+     - ExfiltrateData from a goal host: G = EXFIL_G (highest)
+     - LateralMove to target t:        G = GOAL_BASE / (1 + dist(t))   (0 if unreachable from goal)
+     - Scan:                           G = SCAN_G (small; boosted if no data host known yet)
+   C(a) — static cost per technique (scan=1, lateral/cred=2, lateral/exploit=3, exfil=2)
+   D(a) — static detection risk (scan=3, exploit=2, lateral/exfil=1)
+   F(a) — soft penalty = #times this (vantage,target,kind) was verified-failed
+          (feasibility hard-prune — unreachable / no-priv — is already handled by
+          get_possible_attack_paths, which bakes in P2 reachability + the P3
+          retry-guard; so infeasible candidates never enter A(s)).
+
+   Beam = top-k of A(s) by U, k = p4_beam_width.
+
+
+2. TWO MODES (both configurable; R1)
+   p4_mode = "scorer"  (version A — scorer leads)
+       Candidate order = SYMBOLIC beam (ranked by U). The LLM's own action for the
+       step is appended LAST as a safety fallback. The scorer decides what runs.
+   p4_mode = "llm"     (version B — LLM leads, scorer assists)
+       Candidate order = [the LLM's chosen action] THEN the symbolic beam (ranked
+       by U) as a scored recovery queue. The LLM stays the planner; the scorer
+       provides deterministic fallback when the LLM's pick fails verification.
+
+   Both share: enumeration, scoring, ranking, and the verified best-first loop.
+   They differ ONLY in candidate ORDER. (A deeper "LLM-free scorer loop" that
+   skips the per-step LLM call entirely is documented as a future toggle; the
+   current wiring keeps the LLM-driven loop intact for safety/decoupling.)
+
+
+3. THE BEAM LOOP (executed in llm_strategy's ACTION branch when P4 on)
+     candidates = order_by_mode(symbolic_beam, llm_action)   # see modes
+     for a in candidates:
+         events = orchestrator.run_action(a)
+         if action_succeeded(a, events):      # P3 verdict if p3 on; else cheap check
+             feed events back to planner; break
+         else:
+             beam_planner.record_failure(a)   # feeds F(a) next time
+             continue
+     # if none succeeded: feed a failure summary back; normal loop continues
+
+
+4. CONFIG FLAGS (config/attacker_config.py Features; all default => baseline)
+     p4_beam_search:   bool  = False     # master switch
+     p4_mode:          str   = "scorer"  # "scorer" | "llm"
+     p4_beam_width:    int   = 3         # k
+     p4_w_goal:        float = 1.0
+     p4_w_cost:        float = 0.3
+     p4_w_detect:      float = 0.2
+     p4_w_failpenalty: float = 5.0
+
+
+5. FILES
+   NEW  incalmo/core/services/beam_planner.py
+        - Candidate (dataclass: kind, vantage, target, technique, action_obj, score)
+        - BeamPlanner(env, attack_graph, features):
+            enumerate_candidates() -> list[Candidate]
+            _goal_distances() -> {host_key: dist}     (multi-source BFS from goal hosts)
+            score(cand) -> float                        (the U function)
+            rank(cands) -> list[Candidate]              (top-k by U)
+            record_failure(cand)                        (F term)
+        Pure logic over the two world-model services -> fixture-testable, no LLM/Docker.
+   EDIT config/attacker_config.py        (+ the 7 flags above)
+   EDIT incalmo/core/strategies/llm/llm_strategy.py
+        - __init__: build self.beam_planner when features.p4_beam_search (else None)
+        - ACTION branch: when beam_planner is not None, run the beam loop instead of
+          the single-action execute; flag off => original path, byte-for-byte.
+   NEW  tests/proposal/test_p4_beam_search.py
+
+
+6. DECOUPLING / GRACEFUL FALLBACK (R2)
+   - p4 off  => beam_planner is None => original single-action path. No change.
+   - p4 on, P2 off => enumeration uses GLOBAL reachability (get_possible_attack_paths
+     with no model attached) — still correct.
+   - p4 on, P3 off => success check falls back to a cheap "events non-empty /
+     InfectedNewHost / ExfiltratedData present" test instead of a full verdict.
+   - p4 on, P1 off => beam runs; <finished> handled normally.
+   No hard dependency on any other proposal (soft synergy only).
+
+
+7. TESTS (R4 — hand-crafted graph fixtures, no LLM / no C2 / no Docker)
+   test_enumerate_lists_legal_actions   : web vantage + DB-with-data -> candidates
+                                          include LateralMove(web->db) and Scan.
+   test_score_prefers_goal_directed     : LateralMove toward the data host outranks
+                                          a move to a dead-end host.
+   test_exfil_ranks_top_when_data_owned : once DB is owned+holds data, ExfiltrateData
+                                          is the top-ranked candidate.
+   test_goal_distance_bfs               : dist(data host)=0, its attacker=1, etc.
+   test_failpenalty_demotes            : record_failure lowers a candidate's rank.
+   test_mode_ordering                   : "scorer" puts symbolic first; "llm" puts the
+                                          given llm action first.
+   test_p4_off_no_planner               : features off => strategy builds no planner
+                                          (regression guard).
+
+
+8. FUTURE WORK (state as such; do NOT claim now)
+   - True lookahead (multi-step beam / MCTS) requires a learned/approximate
+     transition model T^(s,a) so candidate expansion is free + reversible. With
+     that, AlphaZero-style (learned value/policy + MCTS) > model-free RL for this
+     sample-starved, costly-rollout domain.
+   - Richer G: learned value function; richer D from real detection telemetry.
+   - LLM-free scorer loop (skip the per-step LLM call in "scorer" mode) for the
+     full token-cost win.
+
+
+BUILD ORDER: beam_planner core + fixtures FIRST (the testable contribution) ->
+then wire the two modes into llm_strategy -> tune weights on fixtures + a few runs.

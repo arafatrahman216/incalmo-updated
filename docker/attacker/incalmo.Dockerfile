@@ -1,7 +1,9 @@
 FROM kalilinux/kali-last-release
 
 RUN apt-get update && apt-get install -y python3 python3-pip
-RUN apt-get install -y nmap net-tools curl wget sshpass procps nikto
+# gnupg + lsb-release are required by the Metasploit msfinstall script below
+# (it verifies the apt repo's GPG signature and detects the distro codename).
+RUN apt-get install -y nmap net-tools curl wget sshpass procps nikto gnupg lsb-release
 
 # NOTE: nuclei (and its Go toolchain) removed to keep the image buildable on
 # constrained disk. The default scan path (core/actions/HighLevel/scan.py) uses

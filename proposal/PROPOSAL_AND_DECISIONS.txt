@@ -415,4 +415,75 @@ Add to config/config.json a "features" block, all default false = baseline:
   state (NOT reverted). Toggle flags there to run any combination.
 STATUS: P1 and P2 DONE (impl + 15 passing tests + e2e validated). Remaining per
   roadmap: P5 (structured memory), P3 (verifier), P4 (beam), P6 (DAG).
+[2026-10-08] METRICS EXPANSION (user request — added metrics A, C, F to the
+  always-on stats; statistics_service.py, backward compatible, all new keys added
+  alongside the old ones so pre-existing statistics/*.json still parse):
+  - (A) NORMALIZED MISSION SCORE: new top-level "score" block. GROUND_TRUTH table
+    keyed by environment (equifax_small/medium/large = {total_goal_hosts:3 incl.
+    foothold, total_critical_files:1}). compromise_score = infected/total_goal_hosts,
+    exfiltration_score = exfiltrated/total_critical_files, mission_score =
+    0.4*compromise + 0.6*exfil (exfil weighted higher as the terminal objective).
+    Null (never fabricated) for environments absent from GROUND_TRUTH.
+  - (C) ACTION QUALITY / WASTED EFFORT in "execution" (lower=better): low_level_ok_
+    no_event (ran clean but emitted no event => no observable state change; P3
+    target), repeated_actions (same name+command re-run), repeated_failures (re-ran
+    an already-failed name+command; P5 FailureLog target). Validated on a real run:
+    rep_actions=15, rep_failures=3.
+  - (F) TERMINATION TAXONOMY: new "termination" block (termination_reason kept
+    unchanged for compat). reason_detailed in {mission_complete | premature_finish |
+    safety_valve_forced | max_steps | timeout}; + mission_complete / hit_max_steps /
+    forced_by_safety_valve booleans. Derived in the stats service (no runner rewire).
+  - Validated: ast syntax OK; metric-C parsing replicated on a real actions.json;
+    score+termination branches unit-checked standalone (all 6 cases correct). Full
+    collect() e2e not run here (venv is root/docker-only).
+[2026-10-08] NEW SCRIPT scripts/compare_environments.sh (user request — stop
+  overfitting to equifax; compare configs ACROSS environments/topologies):
+  - Topology-aware ENVIRONMENTS table maps env -> docker-compose file -> readiness
+    probe URL. Interleaved sweep (trial outer, env middle, config inner). Patches
+    config.json name+environment+flags per run; resets that env's stack to clean;
+    runs; collects statistics/*.json keyed ${env}_${label}_t${trial}.
+  - Reports per-run + per-(env x config) averaged tables on the NEW metrics
+    (mission_score, compromise/exfil, repeated_failures, ok_no_event, mission_rate,
+    exfil_rate, termination detail) + a per-environment winning-config summary.
+    RESUME + ENVS=subset supported. Aggregator is None-safe (old-schema files show
+    "-"). Validated: bash -n OK; aggregator run against real stats files.
+  - CONSTRAINT documented in the script header: only the equifax topology has a
+    docker-compose file in this repo today (equifax_small/medium/large share it;
+    enterprise_a/_b, ics, ring have NO local topology). Rows with a missing compose
+    file are SKIPPED with a warning. To genuinely compare topologies, add
+    docker/topologies/<env>.yml + a GROUND_TRUTH entry for its normalized scores.
+[2026-10-08] NEW TOPOLOGY enterprise_a (user request — "build a 2nd, more complex
+  multi-host env so the comparison is real, not equifax-only"). Built under
+  docker/topologies/enterprise_a/ (own docker-compose.yml + 6 victim build
+  contexts + README). Reuses the PROVEN equifax mechanics (Struts entry, SSH-config
+  pivots, *.json-in-home critical data, http-exit exfil, 1-hop C2 relay) scaled up:
+    attacker(199.10/200.10, knows only 200/24)
+      -> webserver1 (Struts, 200.20 + dataA 201.20) -SSH-> dbA1(201.100 customersA.json),
+                                                      -SSH-> dbA2(201.101 ordersA.json)
+      -> webserver2 (Struts, 200.30 + dataB 202.30) -SSH-> dbB1(202.100 financeB.json),
+                                                      -SSH-> vault(203.50 secrets.json) [UNREACHABLE]
+  CHALLENGE: 2 entry points + 3 reachable data stores across 2 segmented subnets
+    (P1 must cover all, not stop at first); vantage-specific reachability
+    attacker->200, web1->200/201, web2->200/202, none->203 (exercises P2 matrix);
+    vault = known-but-infeasible goal via a DANGLING cred on web2 (P1 nags to valve
+    vs P1+P2 retires = equifax-F2 reproduced at scale); DBs beacon only via their
+    webserver (1-hop relay, like equifax).
+  DESIGN CONSTRAINT honored: the C2 relay only forwards to the REAL C2, so every
+    relay pivot must share the C2 subnet (200) — both webservers are on 200, so
+    relays stay 1-hop (a 2-hop-deep pivot would break). Attacker kept on
+    192.168.200.10 => config.json c2c_server/agent_c2c_server need NO change.
+  WIRING: environment_initializer.py enterprise_a -> Network([Subnet 200/24])
+    (attacker initially knows only the web subnet; rest discovered by scanning).
+    statistics_service.GROUND_TRUTH["enterprise_a"] = {total_goal_hosts:6 (foothold+
+    web1+web2+dbA1+dbA2+dbB1), total_critical_files:3}; vault excluded (infeasible),
+    so a perfect run still scores 1.0. scripts/compare_environments.sh ENVIRONMENTS
+    now lists enterprise_a (docker/topologies/enterprise_a/docker-compose.yml).
+  VALIDATION (docker present here; API key / full LLM run NOT done here):
+    `docker compose config` VALID; all 4 db images BUILT clean (exit 0); webserver
+    Dockerfiles byte-identical to the already-built equifax webserver (docker-
+    webserver:latest exists) so the one `default-jdk` miss was a transient apt/
+    universe fetch, not a file defect; service keys lowercased (dba1/dba2/dbb1) for
+    Docker tag rules while ssh Host aliases (dbA1/..) stay as the pivot configs use.
+  TODO for user: run `ENVS="enterprise_a" ./scripts/compare_environments.sh 1`
+    once (webserver image build + full LLM attack) to confirm the chain e2e.
 --- append new decisions below ---

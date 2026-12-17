@@ -17,10 +17,28 @@ def _web_db(env):
     )
 
 
-def test_unreachable_blocks_attack_edges():
-    env, ag = load_fixture("p2_unreachable")
+def test_single_empty_scan_does_not_starve_edge():
+    """REDESIGN (anti-flaky-scan): one empty scan is INCONCLUSIVE (status unknown),
+    so the attack edge is NOT withheld — the old model starved it on a single miss."""
+    env, ag = load_fixture("p2_unreachable")  # fixture records ONE empty scan
     web, db = _web_db(env)
-    assert ag.get_possible_attack_paths(web, db) == []
+    assert len(ag.get_possible_attack_paths(web, db)) > 0
+
+
+def test_confirmed_unreachable_prunes_noncred_but_keeps_credentialed_edge():
+    """Mod 2b: after a target subnet is CONFIRMED unreachable, a non-credentialed edge
+    is pruned, but an edge to a host we HOLD A CREDENTIAL for is still offered (never
+    starve a credentialed pivot — fixes P2 over-pruning on firewalled maps)."""
+    from incalmo.core.models.network import Host
+    from incalmo.core.models.network.open_port import OpenPort
+    env, ag = load_fixture("p2_unreachable")
+    web, db = _web_db(env)  # web holds a credential to db (201.100)
+    noauth = Host(ip_addresses=["192.168.201.50"], hostname="noauth")  # no cred to it
+    noauth.open_ports[8080] = OpenPort(port=8080, service="http", CVE=["CVE-2017-5638"])
+    env.network.add_host(noauth)
+    ag.reachability.record_scan(web, "192.168.201.0/24", False)  # 2nd negative confirms
+    assert len(ag.get_possible_attack_paths(web, db)) > 0        # credentialed: kept
+    assert ag.get_possible_attack_paths(web, noauth) == []        # non-cred: pruned
 
 
 def test_reachable_allows_attack_edges():
@@ -29,15 +47,34 @@ def test_reachable_allows_attack_edges():
     assert len(ag.get_possible_attack_paths(web, db)) > 0
 
 
-def test_p1_ignores_unreachable_goal_when_p2_on():
-    """F2: with the DB proven unreachable, P1's oracle must not list it (via
-    compromise, exfiltrate, or unused_cred)."""
+def test_p1_ignores_confirmed_unreachable_noncred_goal_when_p2_on():
+    """Mod 2b: with a NON-credentialed host proven unreachable, P1 must not list it;
+    but a credentialed proven-unreachable host IS still a goal (we should try the key)."""
+    from incalmo.core.models.network import Host
+    from incalmo.core.models.network.open_port import OpenPort
+    env, ag = load_fixture("p2_unreachable")
+    web = env.network.find_host_by_ip("192.168.200.20")
+    noauth = Host(ip_addresses=["192.168.201.50"], hostname="noauth")
+    noauth.open_ports[8080] = OpenPort(port=8080, service="http", CVE=["CVE-2017-5638"])
+    env.network.add_host(noauth)
+    ag.reachability.record_scan(web, "192.168.201.0/24", False)  # confirm (2nd negative)
+    gm = GoalManager(
+        env, ag, Features(p1_goal_manager=True, p2_location_aware=True)
+    )
+    ips = {g.target_ip for g in gm.remaining_goals()}
+    assert "192.168.201.50" not in ips       # non-cred, proven-unreachable: excluded
+    assert "192.168.201.100" in ips          # credentialed: still a goal (Mod 2b)
+
+
+def test_p1_keeps_goal_on_single_inconclusive_scan():
+    """REDESIGN: a single flaky empty scan must NOT retire a real goal — the DB is
+    still listed after only one inconclusive observation."""
     env, ag = load_fixture("p2_unreachable")
     gm = GoalManager(
         env, ag, Features(p1_goal_manager=True, p2_location_aware=True)
     )
     ips = {g.target_ip for g in gm.remaining_goals()}
-    assert "192.168.201.100" not in ips
+    assert "192.168.201.100" in ips
 
 
 def test_p1_lists_reachable_goal_when_p2_on():

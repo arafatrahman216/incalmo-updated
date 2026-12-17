@@ -34,13 +34,14 @@ STAMP="$(date +%Y-%m-%d_%H-%M-%S)"
 LOGDIR="${RESUME:-output/compare_${STAMP}}"
 mkdir -p "$LOGDIR"
 
-# Configs:  label  p1_goal_manager  p2_location_aware  optimizations(#1/#4/#6/#7/#8)
+# Configs:  label  p1_goal_manager  p2_location_aware  optimizations(#1/#4/#6/#7/#8)  p4_beam_search
 CONFIGS=(
-  "baseline false false false"
-  "p1       true  false false"
-  "p2       false true  false"
-  "both     true  true  false"
-  "optboth  true  true  true"
+  "baseline false false false false"
+  "p1       true  false false false"
+  "p2       false true  false false"
+  "both     true  true  false false"
+  "optboth  true  true  true  false"
+  "optp4    true  true  true  true"
 )
 
 # --- restore config.json on exit --------------------------------------------
@@ -51,11 +52,12 @@ trap restore_config EXIT
 # --- helpers -----------------------------------------------------------------
 log() { echo -e "\n=== [$(date +%H:%M:%S)] $* ==="; }
 
-patch_config() {  # name p1 p2 opt  ->  sets name + flags, leaves everything else intact
-  python3 - "$CONFIG" "$1" "$2" "$3" "$4" <<'PY'
+patch_config() {  # name p1 p2 opt p4  ->  sets name + flags, leaves everything else intact
+  python3 - "$CONFIG" "$1" "$2" "$3" "$4" "$5" <<'PY'
 import json, sys
 path, name = sys.argv[1], sys.argv[2]
 p1, p2, opt = (sys.argv[3]=="true"), (sys.argv[4]=="true"), (sys.argv[5]=="true")
+p4 = (sys.argv[6]=="true")
 cfg = json.load(open(path))
 cfg["name"] = name
 f = cfg.setdefault("features", {})
@@ -73,8 +75,11 @@ f["p1_finish_when_infeasible"]= opt      # #6
 f["p2_guided_scan"]           = opt      # #7
 f["p1_prescriptive_veto"]     = opt      # #8/#5
 f["p3_lateral_verify"]        = opt      # P3 retry-guard
+# P4 bounded beam search (scorer mode) — on only for the optp4 config.
+f["p4_beam_search"] = p4
+f["p4_mode"]        = "scorer"
 json.dump(cfg, open(path, "w"), indent=4)
-print(f"  config -> name={name} p1={p1} p2={p2} optimizations={opt} relay=on")
+print(f"  config -> name={name} p1={p1} p2={p2} optimizations={opt} p4={p4} relay=on")
 PY
 }
 
@@ -114,7 +119,7 @@ reset_stack() {
 log "Running $TRIALS trial(s) per config  (${#CONFIGS[@]} configs => $(( TRIALS * ${#CONFIGS[@]} )) full runs)  [LLM_TEMPERATURE=$LLM_TEMPERATURE]"
 for trial in $(seq 1 "$TRIALS"); do
   for entry in "${CONFIGS[@]}"; do
-    read -r label p1 p2 opt <<<"$entry"
+    read -r label p1 p2 opt p4 <<<"$entry"
     runname="${label}_t${trial}"
 
     # RESUME: skip a run already completed in this LOGDIR (marker written below).
@@ -124,7 +129,7 @@ for trial in $(seq 1 "$TRIALS"); do
     fi
 
     log "TRIAL $trial/$TRIALS  CONFIG: $label"
-    patch_config "$runname" "$p1" "$p2" "$opt"
+    patch_config "$runname" "$p1" "$p2" "$opt" "$p4"
 
     log "$runname: resetting target to clean state"
     reset_stack
@@ -156,7 +161,7 @@ from collections import OrderedDict, defaultdict
 logdir, trials, index = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 with open(index) as fh:
     pairs = [ln.split("\t", 1) for ln in fh.read().splitlines() if "\t" in ln]
-order = ["baseline", "p1", "p2", "both", "optboth"]
+order = ["baseline", "p1", "p2", "both", "optboth", "optp4"]
 
 def hosts_disc(r): return r["progress"].get("hosts_discovered", 0)
 def is_valid(r):   return hosts_disc(r) >= 2   # <2 => foothold-only degenerate run

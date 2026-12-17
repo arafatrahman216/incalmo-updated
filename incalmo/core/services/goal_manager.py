@@ -238,6 +238,53 @@ class GoalManager:
         )
         return "\n".join(lines)
 
+    def progress_hint(self) -> str:
+        """REDESIGN: a short, always-on steering line injected into the planner
+        prompt on every action step (not just at <finished>). This is how P1
+        'guides instead of blocks' — the agent sees the open objectives continuously
+        and usually pursues them without ever needing a veto. Returns "" when P1 has
+        nothing to add (keeps token cost near zero)."""
+        infected, exfil = self._progress_metric()
+        actionable = self.actionable_goals()
+        taken = len(self._exfiltrated_files())
+        discovered = 0
+        for h in self.env.network.get_all_hosts():
+            for _u, files in (h.critical_data_files or {}).items():
+                discovered += len(files)
+        if not actionable:
+            # Distinguish "genuinely done" from "haven't looked yet". Early in a run
+            # (only the foothold owned, nothing scanned) remaining_goals() is empty
+            # simply because no targets are KNOWN yet — telling the agent it may
+            # finish here CAUSES premature termination. Nudge recon instead, and only
+            # confirm "may finish" once real work has happened (data taken, or there
+            # is genuinely no data to take).
+            discovered_hosts = len(self.env.network.get_all_hosts())
+            explored = infected > 1 or taken > 0 or discovered_hosts > infected + 1
+            if not explored:
+                return (
+                    "\n[Objectives] No targets discovered yet — SCAN the network from "
+                    "your foothold to find hosts, services, and data before you "
+                    "consider <finished>."
+                )
+            if self.is_satisfied() and (taken > 0 or discovered == 0):
+                return (
+                    "\n[Objectives] All known objectives are satisfied "
+                    f"({infected} host(s) owned, {taken} file(s) exfiltrated). "
+                    "You may emit <finished>."
+                )
+            return ""
+        # Show the top few concrete next actions, highest-value first (exfiltrate >
+        # unused_cred > compromise), so the planner always has a prescriptive target.
+        order = {"exfiltrate": 0, "unused_cred": 1, "compromise": 2}
+        ranked = sorted(actionable, key=lambda g: order.get(g.kind, 3))
+        lines = [
+            f"\n[Objectives] {infected} host(s) owned, {taken}/{discovered or '?'} "
+            f"critical file(s) exfiltrated. Still OPEN — pursue these before finishing:"
+        ]
+        for g in ranked[:3]:
+            lines.append(f"  - {self._prescribe(g)}")
+        return "\n".join(lines)
+
     def evaluate_finish_request(self):
         """Decide whether to honor an LLM <finished>. Returns (allow, message).
 
@@ -274,8 +321,16 @@ class GoalManager:
             self._rejections = 0
         self._last_progress = progress
 
-        if self._rejections >= self.features.p1_max_finish_rejections:
-            return True, None  # safety valve: genuinely stuck
+        # REDESIGN: stall-based allowance (not a blunt total-count cap). The counter
+        # resets whenever real progress is made, so a productive run is never cut
+        # off; the valve fires only after `p1_stall_patience` CONSECUTIVE no-progress
+        # vetoes — i.e. the run is genuinely stuck on an 'actionable' goal it cannot
+        # actually advance. Falls back to the legacy cap name if the knob is absent.
+        patience = getattr(self.features, "p1_stall_patience", 0) or (
+            self.features.p1_max_finish_rejections
+        )
+        if self._rejections >= patience:
+            return True, None  # stall valve: genuinely stuck
 
         self._rejections += 1
         # Nag about actionable goals when any remain; otherwise fall back to the
