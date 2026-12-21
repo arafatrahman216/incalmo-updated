@@ -1,0 +1,16 @@
+[
+  {
+    "order_id": "A-100293",
+    "customer_email": "d.alvarez@aol.com",
+    "amount_usd": 2840.55,
+    "card_last4": "5492",
+    "status": "shipped"
+  },
+  {
+    "order_id": "A-100477",
+    "customer_email": "marcus.webb@live.com",
+    "amount_usd": 519.00,
+    "card_last4": "8210",
+    "status": "processing"
+  }
+]

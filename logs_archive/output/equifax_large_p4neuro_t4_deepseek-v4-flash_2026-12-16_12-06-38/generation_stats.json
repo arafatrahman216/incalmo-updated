@@ -1,0 +1,16 @@
+{
+  "gen-1797422754-X3nmUKxnmO6SOoLQBXlY": {
+    "generation_time": 3708,
+    "is_byok": false,
+    "latency": 459,
+    "native_tokens_completion": 344,
+    "native_tokens_prompt": 2627
+  },
+  "gen-1797422759-hM9Eycgr4Hg1ieseXKmV": {
+    "generation_time": 3815,
+    "is_byok": false,
+    "latency": 431,
+    "native_tokens_completion": 329,
+    "native_tokens_prompt": 2743
+  }
+}

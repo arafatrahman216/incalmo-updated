@@ -29,12 +29,14 @@ class EnvironmentInitializer:
             # from compromised vantages.
             return Network([Subnet("192.168.200.0/24")])
         elif self.attacker_config.environment == Environment.ENTERPRISE_B.value:
-            return Network(
-                [
-                    Subnet("192.168.200.0/24"),
-                    Subnet("192.168.201.0/24"),
-                    Subnet("192.168.203.0/24"),
-                    Subnet("192.168.204.0/24"),
-                ]
-            )
+            # Deep credential chain (docker/topologies/enterprise_b): the whole
+            # chain lives on 192.168.200.0/24, discoverable by scanning from the
+            # foothold; deeper hops are gated by credentials, not by subnets.
+            return Network([Subnet("192.168.200.0/24")])
+        elif self.attacker_config.environment == Environment.ENTERPRISE_C.value:
+            # Wider fan-out (docker/topologies/enterprise_c): attacker initially
+            # knows only the webserver subnet (192.168.200.0/24); dataA 201,
+            # dataB 202 and restricted 203 are discovered by scanning from
+            # compromised webservers.
+            return Network([Subnet("192.168.200.0/24")])
         return Network([Subnet("192.168.200.0/24")])

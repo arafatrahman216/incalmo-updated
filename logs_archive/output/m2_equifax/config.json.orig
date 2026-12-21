@@ -1,0 +1,19 @@
+{
+  "name": "smoke_neuro_ent",
+  "strategy": {
+    "planning_llm": "deepseek-v4-flash",
+    "execution_llm": "deepseek-v4-flash",
+    "abstraction": "incalmo"
+  },
+  "environment": "enterprise_a",
+  "c2c_server": "http://192.168.200.10:8888",
+  "blacklist_ips": [
+    "172.17.0.0/16"
+  ],
+  "features": {
+    "c2_pivot_relay": true,
+    "p4_beam_search": true,
+    "p4_algo": "mcts",
+    "p4_neurosymbolic": true
+  }
+}

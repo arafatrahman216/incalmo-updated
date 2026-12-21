@@ -1,0 +1,18 @@
+[
+  {
+    "account": "GL-4401",
+    "quarter": "Q3",
+    "revenue_usd": 18450000,
+    "ebitda_usd": 4120000,
+    "routing_number": "021000021",
+    "account_number": "483910277"
+  },
+  {
+    "account": "GL-4402",
+    "quarter": "Q3",
+    "revenue_usd": 9220000,
+    "ebitda_usd": 1870000,
+    "routing_number": "026009593",
+    "account_number": "771204558"
+  }
+]

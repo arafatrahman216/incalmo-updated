@@ -1,0 +1,5 @@
+Host chain4
+    IdentityFile /home/database/.ssh/id_rsa
+    HostName 192.168.200.103
+    User database
+    StrictHostKeyChecking no

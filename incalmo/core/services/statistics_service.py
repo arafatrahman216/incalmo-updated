@@ -31,6 +31,15 @@ GROUND_TRUTH = {
     # deliberately INFEASIBLE decoy (isolated segment) and is NOT counted — a
     # perfect run scores 1.0, and the vault only exercises P1 nagging vs. P2 retire.
     "enterprise_a": {"total_goal_hosts": 6, "total_critical_files": 3},
+    # enterprise_b (docker/topologies/enterprise_b): a DEEP credential chain —
+    # foothold + web1 + chain1..4 = 6 goal hosts; 3 data files at chain2/3/4
+    # (all at depth >= 2, so the agent must pivot deep before any exfil reward).
+    "enterprise_b": {"total_goal_hosts": 6, "total_critical_files": 3},
+    # enterprise_c (docker/topologies/enterprise_c): a WIDER fan-out with the
+    # vault made REACHABLE — foothold + web1 + web2 + dbA1 + dbA2 + dbB1 + dbB2 +
+    # vault = 8 goal hosts; 5 data files (customersA, ordersA, financeB, hrB,
+    # secrets) across three data subnets.
+    "enterprise_c": {"total_goal_hosts": 8, "total_critical_files": 5},
 }
 
 

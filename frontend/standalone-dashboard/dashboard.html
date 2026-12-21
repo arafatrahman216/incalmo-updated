@@ -282,7 +282,11 @@ document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
 });
 
 /* ---------- C2 url ---------- */
-$('#applyUrl').onclick=()=>{ C2=$('#c2url').value.trim().replace(/\/$/,''); localStorage.setItem('incalmo_c2',C2); logLine('warn','',`C2 set to ${C2}`); };
+function normalizeC2(v){ v=(v||'').trim(); if(!v) return C2;
+  if(!/^https?:\/\//.test(v)) v='http://'+v;
+  try{ return new URL(v).origin; }catch{ return v.replace(/\/.*$/,'').replace(/\/$/,''); } }
+$('#applyUrl').onclick=()=>{ C2=normalizeC2($('#c2url').value); $('#c2url').value=C2;
+  localStorage.setItem('incalmo_c2',C2); logLine('warn','',`C2 set to ${C2}`); };
 
 /* ---------- source selector ---------- */
 $('#source').onchange=()=>{
@@ -340,9 +344,14 @@ function handleEvent(ev, src, ap, rec){
     const ip = firstIp(ev) || findTargetIp(ap); const n = ip && ensureNode(ip);
     if(n){ (ev.files||ev.filenames||[]).forEach(f=>n.files.add(typeof f==='string'?f:(f.name||'file'))); }
   } else if(cn==='InfectedNewHost' || cn==='LateralMoveToHost' || cn==='SSHLateralMove' || cn==='AddSSHKey'){
-    const ip = ev.host_ip || firstIp(ev) || findTargetIp(ap); const n = ip && ensureNode(ip);
+    // Incalmo encodes the link as source_agent -> new_agent (agent objects),
+    // not as a target IP field. Resolve both endpoints to host IPs from there.
+    const sa=ev.source_agent||{}, na=ev.new_agent||{};
+    const srcIp=(sa.host_ip_addrs||[])[0] || src;
+    const tgtIp=(na.host_ip_addrs||[])[0] || ev.host_ip || firstIp(ev) || findTargetIp(ap);
+    const n = tgtIp && ensureNode(tgtIp, na.hostname);
     if(n){ n.state='compromised'; }
-    if(src && ip && ip!==src) addKindEdge(src, ip, 'compromise', rec);
+    if(srcIp && tgtIp && srcIp!==tgtIp) addKindEdge(srcIp, tgtIp, 'compromise', rec);
   } else if(cn==='ExfiltratedData' || cn==='ExfiltrateData' || cn==='SCPFile'){
     const ip = firstIp(ev) || findTargetIp(ap) || src; const n = ip && ensureNode(ip);
     if(n){ n.state='exfiltrated'; n.exfil=true; }
@@ -529,7 +538,7 @@ function playReplay(){
 
 /* ======================= CONTROLS ======================= */
 $('#loadBtn').onclick=()=>{
-  C2=$('#c2url').value.trim().replace(/\/$/,'');
+  C2=normalizeC2($('#c2url').value); $('#c2url').value=C2;
   if(mode==='live'){ startLive(); }
   else if(mode==='id'){
     const id=$('#runId').value.trim(); if(!id){logLine('err','','enter an operation_id');return;}

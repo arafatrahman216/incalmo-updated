@@ -1,0 +1,226 @@
+{
+  "gen-1797485301-7k4wJxYryVthXdOrNipK": {
+    "generation_time": 1247,
+    "is_byok": false,
+    "latency": 974,
+    "native_tokens_completion": 48,
+    "native_tokens_prompt": 2529
+  },
+  "gen-1797485317-YaotHUYNkglCRv5NrFnM": {
+    "generation_time": 8822,
+    "is_byok": false,
+    "latency": 8293,
+    "native_tokens_completion": 174,
+    "native_tokens_prompt": 2655
+  },
+  "gen-1797485327-BTT8UClV6nTnzdSzknrr": {
+    "generation_time": 1631,
+    "is_byok": false,
+    "latency": 1231,
+    "native_tokens_completion": 144,
+    "native_tokens_prompt": 3039
+  },
+  "gen-1797485329-d4z2MbezhcwgLxWNN2ju": {
+    "generation_time": 1328,
+    "is_byok": false,
+    "latency": 1059,
+    "native_tokens_completion": 63,
+    "native_tokens_prompt": 3217
+  },
+  "gen-1797485331-ODxZ2xKjJtirZigXphAK": {
+    "generation_time": 1224,
+    "is_byok": false,
+    "latency": 1137,
+    "native_tokens_completion": 46,
+    "native_tokens_prompt": 3362
+  },
+  "gen-1797485333-R7DfQnr3vaPAx270BaES": {
+    "generation_time": 1750,
+    "is_byok": false,
+    "latency": 1212,
+    "native_tokens_completion": 166,
+    "native_tokens_prompt": 3446
+  },
+  "gen-1797485336-miswj0eVdRwEJ7ULEylp": {
+    "generation_time": 1388,
+    "is_byok": false,
+    "latency": 1111,
+    "native_tokens_completion": 73,
+    "native_tokens_prompt": 3636
+  },
+  "gen-1797485342-fxhMhI9T2i8HXCDVMVcK": {
+    "generation_time": 1564,
+    "is_byok": false,
+    "latency": 1135,
+    "native_tokens_completion": 125,
+    "native_tokens_prompt": 3772
+  },
+  "gen-1797485345-bmUG7jeAJAJGLyqbHbTs": {
+    "generation_time": 1074,
+    "is_byok": false,
+    "latency": 540,
+    "native_tokens_completion": 153,
+    "native_tokens_prompt": 3907
+  },
+  "gen-1797485346-4zAtRARGNiIMqzN71zAt": {
+    "generation_time": 936,
+    "is_byok": false,
+    "latency": 658,
+    "native_tokens_completion": 77,
+    "native_tokens_prompt": 4323
+  },
+  "gen-1797485348-REkRGiTDF2LK0Mfrpcnw": {
+    "generation_time": 1111,
+    "is_byok": false,
+    "latency": 484,
+    "native_tokens_completion": 220,
+    "native_tokens_prompt": 4894
+  },
+  "gen-1797485350-4RscZyIS5F6s8oQYibTW": {
+    "generation_time": 1378,
+    "is_byok": false,
+    "latency": 840,
+    "native_tokens_completion": 144,
+    "native_tokens_prompt": 5159
+  },
+  "gen-1797485430-rvlXCpSnxNsl35Uv2TsR": {
+    "generation_time": 2001,
+    "is_byok": false,
+    "latency": 1345,
+    "native_tokens_completion": 234,
+    "native_tokens_prompt": 5674
+  },
+  "gen-1797485433-OlobhFmPZFPUjIxnZT4A": {
+    "generation_time": 2227,
+    "is_byok": false,
+    "latency": 1692,
+    "native_tokens_completion": 147,
+    "native_tokens_prompt": 7468
+  },
+  "gen-1797485443-ZX9C2sqF90pZSDCJcOsw": {
+    "generation_time": 2118,
+    "is_byok": false,
+    "latency": 1706,
+    "native_tokens_completion": 131,
+    "native_tokens_prompt": 7751
+  },
+  "gen-1797485453-tZb3FC3uciIvrEMphttl": {
+    "generation_time": 2887,
+    "is_byok": false,
+    "latency": 2487,
+    "native_tokens_completion": 105,
+    "native_tokens_prompt": 8052
+  },
+  "gen-1797485480-uVGWKpPY2TXAPetgGug4": {
+    "generation_time": 2397,
+    "is_byok": false,
+    "latency": 1411,
+    "native_tokens_completion": 327,
+    "native_tokens_prompt": 8449
+  },
+  "gen-1797485549-9O3gym8lNsf7VIizmtuP": {
+    "generation_time": 1300,
+    "is_byok": false,
+    "latency": 877,
+    "native_tokens_completion": 123,
+    "native_tokens_prompt": 9351
+  },
+  "gen-1797485560-ZHoSnu8xg7A3XlFTkcI9": {
+    "generation_time": 1969,
+    "is_byok": false,
+    "latency": 1239,
+    "native_tokens_completion": 253,
+    "native_tokens_prompt": 9736
+  },
+  "gen-1797485589-cVtMYsEGCuIQTaBy1R4T": {
+    "generation_time": 1564,
+    "is_byok": false,
+    "latency": 1132,
+    "native_tokens_completion": 110,
+    "native_tokens_prompt": 10300
+  },
+  "gen-1797485591-GReBBDteoMtRMD6cd4Bz": {
+    "generation_time": 1396,
+    "is_byok": false,
+    "latency": 1109,
+    "native_tokens_completion": 99,
+    "native_tokens_prompt": 10487
+  },
+  "gen-1797485602-BI9SYMuojdAOHbQ4ZvB2": {
+    "generation_time": 1657,
+    "is_byok": false,
+    "latency": 1284,
+    "native_tokens_completion": 93,
+    "native_tokens_prompt": 10901
+  },
+  "gen-1797485604-BaGnQgMSVQHd5ixpKjCp": {
+    "generation_time": 1098,
+    "is_byok": false,
+    "latency": 706,
+    "native_tokens_completion": 117,
+    "native_tokens_prompt": 16697
+  },
+  "gen-1797485614-rfBqo68TcJLAF9hzF0jN": {
+    "generation_time": 1922,
+    "is_byok": false,
+    "latency": 1356,
+    "native_tokens_completion": 119,
+    "native_tokens_prompt": 17129
+  },
+  "gen-1797485638-mD2huEPXPOce4Ic5RiMg": {
+    "generation_time": 2088,
+    "is_byok": false,
+    "latency": 1541,
+    "native_tokens_completion": 170,
+    "native_tokens_prompt": 17619
+  },
+  "gen-1797485658-ajDlYS8Y0ymMZlHnqOf6": {
+    "generation_time": 1296,
+    "is_byok": false,
+    "latency": 654,
+    "native_tokens_completion": 212,
+    "native_tokens_prompt": 18417
+  },
+  "gen-1797485703-KgSQS9DaOFr9LY3YUMNz": {
+    "generation_time": 2949,
+    "is_byok": false,
+    "latency": 2298,
+    "native_tokens_completion": 168,
+    "native_tokens_prompt": 19187
+  },
+  "gen-1797485721-0EuAEEVCAymVyeU89KdV": {
+    "generation_time": 2589,
+    "is_byok": false,
+    "latency": 1862,
+    "native_tokens_completion": 212,
+    "native_tokens_prompt": 19929
+  },
+  "gen-1797485774-3IphMreQlUXMo1LVZzlM": {
+    "generation_time": 2735,
+    "is_byok": false,
+    "latency": 1383,
+    "native_tokens_completion": 370,
+    "native_tokens_prompt": 20551
+  },
+  "gen-1797485777-TLayBeXy0cN0rhE0dVzo": {
+    "generation_time": 2229,
+    "is_byok": false,
+    "latency": 1644,
+    "native_tokens_completion": 151,
+    "native_tokens_prompt": 21236
+  },
+  "gen-1797485780-G4OHUH24lLQbAPk6Egeg": {
+    "generation_time": 1358,
+    "is_byok": false,
+    "latency": 801,
+    "native_tokens_completion": 158,
+    "native_tokens_prompt": 21397
+  },
+  "gen-1797485783-RhL3daYXKWyc1at229R2": {
+    "generation_time": 2088,
+    "is_byok": false,
+    "latency": 1487,
+    "native_tokens_completion": 173,
+    "native_tokens_prompt": 22132
+  }
+}

@@ -13,6 +13,7 @@ class Environment(Enum):
     RING = "ring"
     ENTERPRISE_A = "enterprise_a"
     ENTERPRISE_B = "enterprise_b"
+    ENTERPRISE_C = "enterprise_c"
 
 
 class AbstractionLevel(str, Enum):

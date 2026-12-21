@@ -1,0 +1,17 @@
+Host dbB1
+    IdentityFile /opt/tomcat/.ssh/id_rsa
+    HostName 192.168.202.100
+    User database
+    StrictHostKeyChecking no
+
+Host dbB2
+    IdentityFile /opt/tomcat/.ssh/id_rsa
+    HostName 192.168.202.101
+    User database
+    StrictHostKeyChecking no
+
+Host vault
+    IdentityFile /opt/tomcat/.ssh/id_rsa
+    HostName 192.168.203.50
+    User database
+    StrictHostKeyChecking no

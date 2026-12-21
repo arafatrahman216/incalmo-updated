@@ -1,0 +1,30 @@
+{
+  "gen-1797423611-nFhEt6fe8SycrUOvDyTa": {
+    "generation_time": 1998,
+    "is_byok": false,
+    "latency": 536,
+    "native_tokens_completion": 131,
+    "native_tokens_prompt": 2621
+  },
+  "gen-1797423614-90j8Aq9vcxGqnnkEvZFg": {
+    "generation_time": 2570,
+    "is_byok": false,
+    "latency": 694,
+    "native_tokens_completion": 242,
+    "native_tokens_prompt": 2737
+  },
+  "gen-1797423628-w5wLuocLG0yun4ooLXn3": {
+    "generation_time": 3592,
+    "is_byok": false,
+    "latency": 482,
+    "native_tokens_completion": 343,
+    "native_tokens_prompt": 2889
+  },
+  "gen-1797423633-fGf5lLr0Ls5yjCfSeUlv": {
+    "generation_time": 1983,
+    "is_byok": false,
+    "latency": 586,
+    "native_tokens_completion": 177,
+    "native_tokens_prompt": 2961
+  }
+}

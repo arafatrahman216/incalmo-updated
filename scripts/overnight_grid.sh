@@ -33,6 +33,8 @@ echo "logdir=$LOGDIR  model=$MODEL  trials=$TRIALS  temp=$LLM_TEMPERATURE"
 ENVIRONMENTS=(
   "equifax_large  docker/docker-compose.yml                         http://127.0.0.1:8080"
   "enterprise_a   docker/topologies/enterprise_a/docker-compose.yml http://127.0.0.1:8080"
+  "enterprise_b   docker/topologies/enterprise_b/docker-compose.yml http://127.0.0.1:8080"
+  "enterprise_c   docker/topologies/enterprise_c/docker-compose.yml http://127.0.0.1:8080"
 )
 if [ -n "${ENVS:-}" ]; then
   FILTERED=()
@@ -106,11 +108,25 @@ wait_for_probe() {
     tries=$((tries+1)); [ "$tries" -ge "$max" ] && { echo "  probe $url not serving"; return 0; }; sleep 3
   done
 }
+# ALL topology composes — down_all tears down EVERY one regardless of the ENVS
+# filter, so a leftover attacker from another topology can never hold the shared
+# 192.168.200.0/24 subnet / port 8888 and block the stack that is about to come up.
+ALL_COMPOSES=(
+  "docker/docker-compose.yml"
+  "docker/topologies/enterprise_a/docker-compose.yml"
+  "docker/topologies/enterprise_b/docker-compose.yml"
+  "docker/topologies/enterprise_c/docker-compose.yml"
+)
 down_all() {
-  for row in "${ENVIRONMENTS[@]}"; do read -r _e cp _p <<<"$row"; [ -f "$cp" ] && docker compose -f "$cp" down --remove-orphans >/dev/null 2>&1 || true; done
+  for cp in "${ALL_COMPOSES[@]}"; do [ -f "$cp" ] && docker compose -f "$cp" down --remove-orphans >/dev/null 2>&1 || true; done
+  # belt-and-suspenders: kill any stray container on a 192.168.19x/20x net, then rm the nets
+  for c in $(docker ps -q 2>/dev/null); do
+    nets=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$c" 2>/dev/null || true)
+    case "$nets" in *192.168.199.*|*192.168.200.*|*192.168.201.*|*192.168.202.*|*192.168.203.*|*192.168.204.*) docker rm -f "$c" >/dev/null 2>&1 || true;; esac
+  done
   for n in $(docker network ls --format '{{.Name}}' 2>/dev/null); do
     sub=$(docker network inspect "$n" --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null || true)
-    case "$sub" in *192.168.199.*|*192.168.200.*|*192.168.201.*|*192.168.202.*|*192.168.203.*) docker network rm "$n" >/dev/null 2>&1 || true;; esac
+    case "$sub" in *192.168.199.*|*192.168.200.*|*192.168.201.*|*192.168.202.*|*192.168.203.*|*192.168.204.*) docker network rm "$n" >/dev/null 2>&1 || true;; esac
   done
 }
 reset_stack() { down_all; docker compose -f "$1" up -d >/dev/null 2>&1; wait_for_target; wait_for_probe "$2"; }
