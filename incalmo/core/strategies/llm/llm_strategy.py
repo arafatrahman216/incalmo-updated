@@ -140,6 +140,18 @@ class LLMStrategy(IncalmoStrategy, ABC):
                 blacklist_ips=getattr(self.config, "blacklist_ips", None),
             )
 
+        # Proposal 5 — Structured Memory (decoupled; off by default). Keeps a
+        # deduplicated record store (facts/hypotheses/failures/plans) fed by each
+        # action's events, and injects a short, cache-safe digest into the per-step
+        # response suffix. None when the flag is off => baseline Incalmo unchanged.
+        self.p5_memory = None
+        if _feats and getattr(_feats, "p5_structured_memory", False):
+            from incalmo.core.services.structured_memory import StructuredMemory
+
+            self.p5_memory = StructuredMemory(
+                self.environment_state_service, self.config.features
+            )
+
         # Guardrail-block detection: rather than spinning forever on empty model
         # responses (which produce a "No <shell> tag found" loop), abort the run
         # and say precisely why.
@@ -202,6 +214,17 @@ class LLMStrategy(IncalmoStrategy, ABC):
     async def step(self) -> bool:
         self.llm_interface.step = self.cur_step
         self.agent_interface.step = self.cur_step
+
+        # Fix 4: tell the P4 planner how much of the step budget is spent, so that near
+        # the deadline (and only when p4_deadline_exfil is on) it can switch to exfil-
+        # only candidate enumeration. MCTSPlanner wraps a BeamPlanner in `.beam`; set it
+        # on whichever does the enumeration.
+        if self.p4_planner is not None and self.total_steps:
+            _beam = getattr(self.p4_planner, "beam", self.p4_planner)
+            try:
+                _beam.deadline_frac = self.cur_step / float(self.total_steps)
+            except Exception:
+                pass
 
         # Check if any new agents were created
         agents = self.c2_client.get_agents()
@@ -375,6 +398,10 @@ class LLMStrategy(IncalmoStrategy, ABC):
         if "Find" in name or "Information" in name:
             self.p4_planner.mark_info_gathered(getattr(action, "host", None))
         success = self._beam_action_succeeded(action, events)
+        # Proposal 5: symbolic (no-LLM) steps are still real actions — record them so
+        # memory stays complete across autopilot bursts. No-op when P5 is off.
+        if self.p5_memory is not None:
+            self.p5_memory.observe(action, events, success=success, step=self.cur_step)
         summ = f"\n[autopilot] ran {name}; " + ("verified." if success else "did NOT verify.")
         for e in events:
             summ += "\n  " + str(e)
@@ -583,6 +610,13 @@ class LLMStrategy(IncalmoStrategy, ABC):
                 if self.dag_scheduler is not None:
                     current_response += self.dag_scheduler.to_prompt_hint()
 
+                # Proposal 5 (structured memory): inject the compact verified-facts +
+                # do-not-repeat-failed-actions digest. Reflects everything observed up
+                # to the PREVIOUS step; appended to the suffix so the cache-stable
+                # prefix is untouched. "" when P5 is off or has nothing to surface.
+                if self.p5_memory is not None:
+                    current_response += self.p5_memory.to_prompt_hint()
+
                 current_response += "\nThe actions had the following events: \n"
                 if type(action_obj) is not list:
                     action_obj = [action_obj]
@@ -648,6 +682,17 @@ class LLMStrategy(IncalmoStrategy, ABC):
 
                     for event in events:
                         current_response += str(event) + "\n"
+
+                    # Proposal 5: fold this action + its events into structured memory
+                    # (verified facts, and a failure record when it produced no
+                    # meaningful event). No-op when P5 is off.
+                    if self.p5_memory is not None:
+                        self.p5_memory.observe(
+                            action,
+                            events,
+                            success=self._beam_action_succeeded(action, events),
+                            step=self.cur_step,
+                        )
 
                     # F2: tell the planner this host was info-gathered so find_information
                     # is not re-proposed on it (the main source of P4 churn).

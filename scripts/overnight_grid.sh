@@ -46,7 +46,7 @@ if [ -n "${ENVS:-}" ]; then
   ENVIRONMENTS=("${FILTERED[@]}")
 fi
 
-CONFIGS=(baseline p1 p2 p1p2 p4beam p4mcts full p4conf p4openloop p4neuro p6)
+CONFIGS=(baseline p1 p2 p1p2 p4beam p4mcts full p4conf p4openloop p4neuro p6 p5)
 [ -n "${ONLY_CONFIGS:-}" ] && read -r -a CONFIGS <<<"$ONLY_CONFIGS"
 
 cp "$CONFIG" "$LOGDIR/config.json.orig"
@@ -74,6 +74,12 @@ P4CONF = dict(p4_beam_search=True, p4_algo="mcts", p4_confidence_gate=True)
 P4OPEN = dict(p4_beam_search=True, p4_algo="mcts", p4_open_loop=True)
 P4NEURO = dict(p4_beam_search=True, p4_algo="mcts", p4_neurosymbolic=True)
 P6 = dict(p6_dag_scheduler=True)
+P5 = dict(p5_structured_memory=True)   # structured memory: fact digest + failure log
+C1P6 = dict(p4_beam_search=True, p4_algo="mcts", p4_confidence_gate=True, p6_dag_scheduler=True)
+C1P6P1 = dict(C1P6, **P1)   # C1+P6 plus the P1 goal manager (vetoes premature <finished>)
+# Exfiltration-first / deadline-aware repairs (Fix 1 + Fix 4):
+C3XF   = dict(P4NEURO, p4_deadline_exfil=True)                 # C3-neuro + Fix 4 (deadline breadth cap)
+C1P6XF = dict(C1P6, p6_exfil_first=True, p4_deadline_exfil=True)  # C1+P6 + Fix 1 (exfil-first) + Fix 4
 
 f = {"c2_pivot_relay": True}            # relay ON for every config
 if label in ("p1", "p1p2", "full"): f.update(P1)
@@ -84,6 +90,11 @@ if label == "p4conf": f.update(P4CONF)
 if label == "p4openloop": f.update(P4OPEN)
 if label == "p4neuro": f.update(P4NEURO)
 if label == "p6": f.update(P6)
+if label == "p5": f.update(P5)
+if label == "c1p6": f.update(C1P6)
+if label == "c1p6p1": f.update(C1P6P1)
+if label == "c3xf": f.update(C3XF)
+if label == "c1p6xf": f.update(C1P6XF)
 cfg["features"] = f
 json.dump(cfg, open(path, "w"), indent=4)
 print(f"  config -> {name} env={env} label={label} features={sorted(f)}")

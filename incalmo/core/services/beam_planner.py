@@ -85,6 +85,9 @@ class BeamPlanner:
         self.features = features
         self._failed = {}  # fail_key -> count (F term)
         self._info_gathered = set()  # host keys already find_information'd (F2 de-churn)
+        self.deadline_frac = 0.0  # Fix 4: step budget spent (cur_step/total_steps); the
+        # strategy updates it each step so the planner can switch to exfil-only near the
+        # deadline (used only when p4_deadline_exfil is on).
 
     def mark_info_gathered(self, host) -> None:
         """F2: record that find_information ran on this host, so it is not re-proposed
@@ -251,6 +254,19 @@ class BeamPlanner:
                         subnet=subnet,
                     )
                 )
+
+        # Fix 4 (deadline-aware breadth cap): once most of the step budget is spent AND
+        # we already hold un-exfiltrated data, stop exploring breadth — drop scans and
+        # info-gathering so the remaining budget drains the exfil queue (exfiltration is
+        # 0.6 of mission and the terminal objective). Laterals are kept so the agent can
+        # still pivot to a reachable data host. This is what cures the wide-map, over-
+        # explore-then-time-out failure of C3-neuro and the premature-finish of C1+P6.
+        if getattr(self.features, "p4_deadline_exfil", False):
+            thr = float(getattr(self.features, "p4_deadline_frac", 0.55))
+            if self.deadline_frac >= thr and any(c.kind == "exfil" for c in cands):
+                focused = [c for c in cands if c.kind in ("exfil", "lateral")]
+                if any(c.kind == "exfil" for c in focused):
+                    cands = focused
 
         return cands
 

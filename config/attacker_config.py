@@ -110,6 +110,24 @@ class Features(BaseModel):
     # in the tuned grid (e.g. 3) to make the gate explicitly stall-based.
     p1_stall_patience: int = 0
 
+    # ---- P5 knobs (read only when p5_structured_memory is on; off => baseline) ----
+    # P5 keeps a deduplicated record store (facts / hypotheses / failures / plans) and
+    # emits a SHORT relevance-ranked digest into the per-step response SUFFIX (never
+    # rewriting the cache-stable transcript prefix — see the sliding-window NOTE below).
+    # p5_failure_memory  surface a "do NOT repeat these already-failed actions" block —
+    #                    the highest-value tier, directly attacking the repeated_failures
+    #                    waste StatisticsService measures. On by default when P5 is on.
+    p5_failure_memory: bool = True
+    # p5_fact_digest     surface a compact, context-ranked "verified facts" block
+    #                    (actionable leads — unused creds, unexfiltrated data — first).
+    p5_fact_digest: bool = True
+    # p5_surface_leads   also surface unverified hypotheses (files of unknown value,
+    #                    unscanned hosts). Off by default to keep the digest lean.
+    p5_surface_leads: bool = False
+    # caps so the digest stays a handful of lines regardless of run length.
+    p5_max_facts: int = 6
+    p5_max_failures: int = 5
+
     # ---- P2 optimization knobs (all default False => current P2 behavior) ----
     # #1 Delta digest: emit the reachability summary into the prompt only when the
     # reachability picture changed since the last step (huge per-step token saving,
@@ -213,6 +231,17 @@ class Features(BaseModel):
     p4_mcts_depth: int = 6
     p4_mcts_c: float = 1.4           # exploration constant
     p4_mcts_gamma: float = 0.95      # discount on future reward
+
+    # ---- Exfiltration-first / deadline-aware repairs (Fix 1 + Fix 4) ----
+    # Fix 1 (P6): when a READY objective is an exfil, the scheduler digest demands it be
+    # taken before any further compromise/scan, so the agent drains discovered files off
+    # owned hosts instead of over-expanding and timing out mid-exfiltration.
+    p6_exfil_first: bool = False
+    # Fix 4 (P4): once p4_deadline_frac of the step budget is spent AND un-exfiltrated
+    # data is already held, the planner drops scan/find_info candidates (keeps exfil +
+    # laterals), capping breadth so the remaining budget drains the exfil queue.
+    p4_deadline_exfil: bool = False
+    p4_deadline_frac: float = 0.55
 
 
 class AttackerConfig(BaseModel):

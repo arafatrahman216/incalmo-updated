@@ -194,14 +194,33 @@ class ObjectiveDAGScheduler:
         return [o for o in objs.values() if not o.ready]
 
     def to_prompt_hint(self) -> str:
-        """Compact scheduler digest for the planner prompt. "" when nothing is open."""
+        """Compact scheduler digest for the planner prompt. "" when nothing is open.
+
+        Fix 1 (p6_exfil_first): on a wide, deadline-bound map the agent tends to keep
+        compromising while discovered files sit un-exfiltrated on hosts it already owns,
+        then runs out of budget (exfiltration is 0.6 of mission). When this flag is on
+        and any READY objective is an exfil, the digest demands those be taken FIRST and
+        demotes compromise objectives to a "later" line, so the LLM drains the exfil
+        queue before expanding breadth."""
         objs = self.build()
         if not objs:
             return ""
         ready = self.ready_frontier(objs)
         blocked = self.blocked(objs)
         lines = ["\n[Scheduler] Objective plan (dependency-ordered):"]
-        if ready:
+        ready_exfil = [o for o in ready if o.kind == "exfil"]
+        if getattr(self.features, "p6_exfil_first", False) and ready_exfil:
+            lines.append("  EXFILTRATE NOW — you already own these data hosts; take the "
+                         "data BEFORE compromising or scanning anything else "
+                         "(exfiltration is the mission objective and the clock is running):")
+            for o in ready_exfil[:6]:
+                lines.append(f"    - {o.describe()}")
+            later = [o for o in ready if o.kind != "exfil"]
+            if later:
+                lines.append("  Only after the data above is taken, continue with:")
+                for o in later[:3]:
+                    lines.append(f"    - {o.describe()}")
+        elif ready:
             lines.append("  READY now (do these — prerequisites met):")
             for o in ready[:4]:
                 lines.append(f"    - {o.describe()}")
