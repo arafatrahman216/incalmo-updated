@@ -259,9 +259,22 @@ class LLMStrategy(IncalmoStrategy, ABC):
         finished = await self.llm_request()
         # After an LLM step, open a fresh open-loop burst (C2).
         if not finished and self._open_loop_on():
-            self._open_loop_budget = max(
-                0, int(getattr(self.config.features, "p4_open_loop_depth", 3)) - 1
-            )
+            depth = int(getattr(self.config.features, "p4_open_loop_depth", 3))
+            # §3 adaptive open-loop: on a wide/ambiguous state (large candidate set)
+            # shorten the burst so the agent re-plans sooner where it matters; on a
+            # narrow/linear state keep the full depth. Branching = raw candidate count
+            # from the (tokenless) enumerator, not the top-k recommendation.
+            if getattr(self.config.features, "p4_adaptive_open_loop", False) and self.p4_planner is not None:
+                try:
+                    _beam = getattr(self.p4_planner, "beam", self.p4_planner)
+                    nb = len(_beam.enumerate_candidates())
+                    if nb >= 8:
+                        depth = max(1, depth - 2)
+                    elif nb >= 5:
+                        depth = max(1, depth - 1)
+                except Exception:
+                    pass
+            self._open_loop_budget = max(0, depth - 1)
         self._consecutive_symbolic = 0
         if self.cur_step > self.total_steps or finished:
             await self.finished_cb()

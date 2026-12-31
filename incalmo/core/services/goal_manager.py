@@ -110,6 +110,49 @@ class GoalManager:
                 return True
         return False
 
+    def _host_untaken_files(self, host) -> int:
+        taken = self._exfiltrated_files()
+        return sum(
+            1
+            for _u, files in (host.critical_data_files or {}).items()
+            for f in files
+            if f not in taken
+        )
+
+    def _frontier_exhausted(self) -> bool:
+        """§1 frontier-aware feasibility: True only when there is genuinely nothing left
+        to explore that could unlock a currently-unreachable goal — i.e. no usable
+        credential to an un-owned host, no discovered-but-unexfiltrated data anywhere
+        (reachable or not), and no discovered-but-unscanned host. While any of these
+        remain, 'currently unreachable' must NOT be treated as 'infeasible' (the
+        firewalled-vault / deep-chain case)."""
+        # A held credential to a host we do not yet own => a pivot may still open.
+        for host in self.env.network.get_all_hosts():
+            for cred in host.ssh_config:
+                if getattr(cred, "utilized", False):
+                    continue
+                if self._is_gateway(cred.host_ip) or self._is_blacklisted(cred.host_ip):
+                    continue
+                t = self.env.network.find_host_by_ip(cred.host_ip)
+                if t is None or not t.infected:
+                    return False
+        # Any discovered critical data not yet taken (even if unreachable right now).
+        taken = self._exfiltrated_files()
+        for host in self.env.network.get_all_hosts():
+            for _u, files in (host.critical_data_files or {}).items():
+                if any(f not in taken for f in files):
+                    return False
+        # A discovered host we have not port-scanned yet (no open ports learned).
+        for host in self.env.network.get_all_hosts():
+            if host.infected:
+                continue
+            ip = host.ip_addresses[0] if host.ip_addresses else None
+            if ip and (self._is_gateway(ip) or self._is_blacklisted(ip)):
+                continue
+            if not host.open_ports:
+                return False
+        return True
+
     def _progress_metric(self) -> tuple:
         """A monotonic measure of real progress: (#infected hosts, #exfiltrated)."""
         return (
@@ -161,6 +204,20 @@ class GoalManager:
                 if ip and (self._is_gateway(ip) or self._is_blacklisted(ip)):
                     continue
                 if not host.infected and not self._target_reachable(host):
+                    # §1 latent goal: the data is known but no owned host can reach it
+                    # yet. Instead of dropping it (which lets the agent finish while a
+                    # firewalled vault still holds data), surface a weak "find a pivot"
+                    # objective so it stays visible to the veto and steers exploration.
+                    if (
+                        getattr(self.features, "p1_latent_goals", False)
+                        and ip
+                        and self._host_untaken_files(host) > 0
+                    ):
+                        add(
+                            "reach",
+                            f"critical data on {ip} exists but no owned host can reach it yet",
+                            ip,
+                        )
                     continue
                 for user, files in host.critical_data_files.items():
                     for f in files:
@@ -182,6 +239,16 @@ class GoalManager:
                 target = self.env.network.find_host_by_ip(cred.host_ip)
                 if target is None or not target.infected:
                     if not self._target_reachable(target):
+                        # §1 latent goal: a held credential whose host no owned host can
+                        # reach yet — surface a weak "find a pivot into its subnet" goal
+                        # rather than dropping it.
+                        if getattr(self.features, "p1_latent_goals", False):
+                            add(
+                                "reach",
+                                f"held credential {cred.username}@{cred.host_ip} targets a host no owned host can reach yet",
+                                cred.host_ip,
+                                username=cred.username,
+                            )
                         continue
                     add(
                         "unused_cred",
@@ -220,6 +287,12 @@ class GoalManager:
             return f"EXFILTRATE the critical data on {g.target_ip} ({g.detail})."
         if g.kind == "compromise":
             return f"COMPROMISE {g.target_ip}: scan it, then exploit a known CVE or use a held credential."
+        if g.kind == "reach":
+            return (
+                f"FIND A PATH to {g.target_ip}: it is a known objective but no owned host "
+                f"can reach it yet — scan adjacent subnets and compromise a pivot/credential "
+                f"into its segment, then take it."
+            )
         return g.detail
 
     def describe_remaining(self, goals=None) -> str:
@@ -275,7 +348,7 @@ class GoalManager:
             return ""
         # Show the top few concrete next actions, highest-value first (exfiltrate >
         # unused_cred > compromise), so the planner always has a prescriptive target.
-        order = {"exfiltrate": 0, "unused_cred": 1, "compromise": 2}
+        order = {"exfiltrate": 0, "unused_cred": 1, "compromise": 2, "reach": 3}
         ranked = sorted(actionable, key=lambda g: order.get(g.kind, 3))
         lines = [
             f"\n[Objectives] {infected} host(s) owned, {taken}/{discovered or '?'} "
@@ -312,9 +385,17 @@ class GoalManager:
         actionable = [g for g in raw_open if not self._is_retired(g)]
 
         # #6: only retired/infeasible goals remain — optionally finish now instead
-        # of flailing until the global rejection cap.
+        # of flailing until the global rejection cap. §1 frontier-aware guard: do NOT
+        # grant this early finish while the exploration frontier is unexhausted (a
+        # usable credential, undiscovered-but-scannable host, or known-but-untaken data
+        # remains). On firewalled vaults / deep chains "no actionable goal right now"
+        # means "not reached yet", not "impossible"; fall through to the stall-patience
+        # gate (which still bounds wasted steps) instead of quitting.
         if not actionable and self.features.p1_finish_when_infeasible:
-            return True, None
+            if getattr(self.features, "p1_frontier_feasibility", False) and not self._frontier_exhausted():
+                pass  # keep exploring; the stall valve below is the real backstop
+            else:
+                return True, None
 
         progress = self._progress_metric()
         if self._last_progress is not None and progress > self._last_progress:

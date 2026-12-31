@@ -76,6 +76,7 @@ class ObjectiveDAGScheduler:
         self.attack_graph = attack_graph_service
         self.features = features
         self.blacklist_ips = blacklist_ips or []
+        self._last_sig = None  # §2 emit-on-change: last ready/blocked signature
 
     # ---- helpers ------------------------------------------------------------
     def _owned(self):
@@ -207,6 +208,38 @@ class ObjectiveDAGScheduler:
             return ""
         ready = self.ready_frontier(objs)
         blocked = self.blocked(objs)
+
+        # §2 prune: drop compromise objectives that are neither a data host nor a
+        # stepping-stone toward an exfil, so the digest stays focused and cheap (the
+        # full DAG — including readiness/stepping-stones — is unchanged; this only
+        # trims what is shown to the planner).
+        if getattr(self.features, "p6_prune_objectives", False):
+            stone_keys = set()
+            for o in objs.values():
+                stone_keys.update(o.missing)
+
+            def _keep(o):
+                if o.kind == "exfil":
+                    return True
+                return o.value >= _V_COMPROMISE_DATA or o.key in stone_keys
+
+            ready = [o for o in ready if _keep(o)]
+            blocked = [o for o in blocked if _keep(o)]
+            if not ready and not blocked:
+                return ""
+
+        # §2 emit-on-change: only re-emit the full digest when the ready/blocked set
+        # actually changes; otherwise a 1-line marker keeps the prompt-cache prefix
+        # stable (the hint used to mutate every step, defeating the cache).
+        if getattr(self.features, "p6_emit_on_change", False):
+            sig = (
+                tuple(sorted(o.key for o in ready)),
+                tuple(sorted(o.key for o in blocked)),
+            )
+            if sig == self._last_sig:
+                return "\n[Scheduler] objective plan unchanged."
+            self._last_sig = sig
+
         lines = ["\n[Scheduler] Objective plan (dependency-ordered):"]
         ready_exfil = [o for o in ready if o.kind == "exfil"]
         if getattr(self.features, "p6_exfil_first", False) and ready_exfil:

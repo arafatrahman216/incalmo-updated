@@ -122,6 +122,19 @@ class BeamPlanner:
                     break
         return goals
 
+    def _untaken_on(self, host) -> int:
+        """Number of discovered, not-yet-exfiltrated critical files on `host` (§3
+        mission-aligned scoring: a host holding more un-taken data is drained first)."""
+        if host is None:
+            return 0
+        taken = self._exfiltrated_files()
+        return sum(
+            1
+            for files in (host.critical_data_files or {}).values()
+            for f in files
+            if f not in taken
+        )
+
     @staticmethod
     def _has_edge(x, y) -> bool:
         """Structural attack adjacency x->y (independent of agents/reachability so the
@@ -284,15 +297,43 @@ class BeamPlanner:
             dist = self._goal_distances()
         have_goal = len(self._goal_hosts()) > 0
 
+        mission = getattr(self.features, "p4_mission_scoring", False)
+        # Soft deadline ramp (§3): continuously demote breadth (scan/find_info) as the
+        # step budget is consumed, instead of only the hard p4_deadline_exfil cut.
+        ramp = max(0.0, 1.0 - float(getattr(self, "deadline_frac", 0.0)))
+
         if c.kind == "exfil":
             g = _EXFIL_G
+            if mission:
+                # Prioritize draining the host holding the most un-taken data first.
+                g = _EXFIL_G * (1.0 + float(self._untaken_on(c.target)))
         elif c.kind == "find_info":
             g = _FINDINFO_G
+            if mission:
+                # Recon GATES exfiltration: find_information on an owned, un-inspected
+                # host is the ONLY way to discover its data, and nothing can be exfil'd
+                # until it is discovered. Demote it only once there is already
+                # discovered-but-untaken data to drain (have_goal); while nothing is
+                # discovered, BOOST it above generic expansion so the agent inspects the
+                # hosts it owns instead of compromising breadth and finishing blind
+                # (the mix1/mix2 "own 8 hosts, discover 1 file, finish complete" failure).
+                if have_goal:
+                    g = _FINDINFO_G * max(0.3, ramp)   # data found elsewhere: drain first
+                else:
+                    g = _FINDINFO_G * 1.6              # no data yet: recon is the path to exfil
         elif c.kind == "lateral":
             d = dist.get(_host_key(c.target))
             g = _GOAL_BASE / (1.0 + d) if d is not None else 0.0
+            if mission and c.target is not None and self._untaken_on(c.target) > 0:
+                # The target itself holds un-exfiltrated data: owning it directly
+                # unlocks exfil, so lift it toward exfil priority (above generic
+                # breadth expansion) — this is what pulls the agent down the lateral
+                # chain to data on wide fan-out maps instead of popping more hosts.
+                g = max(g, _EXFIL_G * 0.75)
         else:  # scan
             g = _SCAN_G if have_goal else _SCAN_G_NO_DATA
+            if mission:
+                g = g * max(0.2, ramp)
 
         key = self._cost_detect_keys(c)
         cost = _COST.get(key, 1.0)
@@ -317,6 +358,28 @@ class BeamPlanner:
         # queue stops retrying dead laterals/actions (repeated_failures was 7-16).
         max_retries = int(getattr(self.features, "p4_max_retries", 2))
         candidates = [c for c in candidates if self._fail_count(c) < max_retries]
+        # §3 branching cap: on wide fan-out states, keep only the top-N candidates by a
+        # cheap mission pre-order before the full scoring/MCTS rollouts. Exfil first,
+        # then laterals that advance toward data, then recon. Cuts rollout cost and
+        # sharpens dominance (more free symbolic steps). 0 => off.
+        cap = int(getattr(self.features, "p4_branch_cap", 0) or 0)
+        if cap > 0 and len(candidates) > cap:
+            pre_rank = {"exfil": 0, "lateral": 1, "find_info": 2, "scan": 3}
+            goal_keys = {_host_key(h) for h in self._goal_hosts()}
+            # When nothing is discovered yet (no exfil candidate), recon is the path to
+            # exfil: keep find_information with the laterals so the breadth cap never
+            # trims away the only step that discovers data on owned hosts.
+            has_exfil = any(c.kind == "exfil" for c in candidates)
+
+            def _pre(c):
+                # laterals onto a data host rank with exfil; others by kind.
+                if c.kind == "lateral" and c.target is not None and _host_key(c.target) in goal_keys:
+                    return (0, -self._untaken_on(c.target))
+                if c.kind == "find_info" and not has_exfil:
+                    return (1, 0)
+                return (pre_rank.get(c.kind, 4), 0)
+
+            candidates = sorted(candidates, key=_pre)[:cap]
         dist = self._goal_distances()
         for c in candidates:
             c.score = self.score(c, dist)

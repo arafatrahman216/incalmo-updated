@@ -243,6 +243,45 @@ class Features(BaseModel):
     p4_deadline_exfil: bool = False
     p4_deadline_frac: float = 0.55
 
+    # ---- Optimization pass (§1/§2/§3): robustness + call/step efficiency ----
+    # §1 P1 — frontier-aware feasibility: do NOT grant <finished> on an "infeasible"
+    # verdict while the exploration frontier is unexhausted (unused credentials,
+    # discovered-but-unscanned hosts, or known data not yet exfiltrated). This stops
+    # P1 mistaking "currently unreachable" for "impossible" on firewalled vaults and
+    # deep credential chains — the failure that regressed enterprise_b. Read only
+    # when p1_goal_manager is on.
+    p1_frontier_feasibility: bool = False
+    # §1 P1 — latent goals: instead of DROPPING a known data/credential target that
+    # no owned host can reach yet, surface it as a weak "find a pivot into its subnet"
+    # objective, so the vault stays visible to the veto and the planner gets a
+    # prescriptive exploration target rather than quitting.
+    p1_latent_goals: bool = False
+
+    # §2 P6 — emit-on-change: re-emit the full scheduler digest only when the
+    # ready/blocked objective set actually changes; otherwise emit a 1-line "plan
+    # unchanged" marker. Recovers prompt-cache hits on the (previously per-step
+    # mutating) hint. §2 P6 — prune: drop compromise objectives that are neither a
+    # data host nor a stepping-stone toward one, so the digest stays focused/cheap.
+    p6_emit_on_change: bool = False
+    p6_prune_objectives: bool = False
+
+    # §3 P4/C3 — mission-aligned candidate scoring: shape the planner's goal term by
+    # the actual mission reward (exfil is 0.6, compromise 0.4). Exfil priority scales
+    # with the number of un-taken files on the host; owning a data host is boosted
+    # toward exfil priority; and scan/find_info are continuously demoted as the
+    # deadline approaches (a soft ramp, not just the hard p4_deadline cut). Directly
+    # targets the remaining wide-map (enterprise_c) exfil-throughput gap.
+    p4_mission_scoring: bool = False
+    # §3 P4/C3 — branching cap: before MCTS/beam ranks, keep at most this many
+    # candidates by a cheap mission pre-order (exfil > goal-advancing lateral >
+    # find_info > scan). 0 => off. Cuts rollout cost and sharpens dominance (more
+    # free symbolic steps) on wide fan-out maps.
+    p4_branch_cap: int = 0
+    # §3 P4/C3 — adaptive open-loop: shorten the open-loop burst on high-branching
+    # (ambiguous) states and lengthen it on narrow/linear ones, so the agent re-plans
+    # more often exactly where the environment is uncertain. Read only under open-loop.
+    p4_adaptive_open_loop: bool = False
+
 
 class AttackerConfig(BaseModel):
     name: str

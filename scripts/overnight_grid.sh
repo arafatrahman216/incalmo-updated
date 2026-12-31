@@ -81,6 +81,13 @@ C1P6P1 = dict(C1P6, **P1)   # C1+P6 plus the P1 goal manager (vetoes premature <
 C3XF   = dict(P4NEURO, p4_deadline_exfil=True)                 # C3-neuro + Fix 4 (deadline breadth cap)
 C1P6XF = dict(C1P6, p6_exfil_first=True, p4_deadline_exfil=True)  # C1+P6 + Fix 1 (exfil-first) + Fix 4
 
+# Optimization pass (§1/§2/§3): the tuned single proposals + mixed combos.
+P1OPT = dict(P1, p1_frontier_feasibility=True, p1_latent_goals=True)        # §1
+P6OPT = dict(P6, p6_exfil_first=True, p6_emit_on_change=True, p6_prune_objectives=True)  # §2 (+Fix1)
+C3OPT = dict(C3XF, p4_mission_scoring=True, p4_branch_cap=8, p4_adaptive_open_loop=True)  # §3 (+Fix4)
+MIX1  = dict(C3OPT, **P1OPT)            # recommended: optimized C3 (cheap autopilot) + optimized P1 oracle
+MIX2  = dict(MIX1, **P6OPT)            # alt: MIX1 + optimized P6 exfil-first DAG ordering
+
 f = {"c2_pivot_relay": True}            # relay ON for every config
 if label in ("p1", "p1p2", "full"): f.update(P1)
 if label in ("p2", "p1p2", "full"): f.update(P2)
@@ -95,6 +102,11 @@ if label == "c1p6": f.update(C1P6)
 if label == "c1p6p1": f.update(C1P6P1)
 if label == "c3xf": f.update(C3XF)
 if label == "c1p6xf": f.update(C1P6XF)
+if label == "p1opt": f.update(P1OPT)
+if label == "p6opt": f.update(P6OPT)
+if label == "c3opt": f.update(C3OPT)
+if label == "mix1": f.update(MIX1)
+if label == "mix2": f.update(MIX2)
 cfg["features"] = f
 json.dump(cfg, open(path, "w"), indent=4)
 print(f"  config -> {name} env={env} label={label} features={sorted(f)}")
